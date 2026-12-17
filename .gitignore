@@ -1,0 +1,4 @@
+node_modules/
+web/mp4-muxer.mjs
+media/
+.vercel/
