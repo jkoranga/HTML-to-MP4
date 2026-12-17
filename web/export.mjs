@@ -1,0 +1,1561 @@
+import { prepareSpeech, recognizeSpeech } from './speech.mjs';
+import { Muxer, ArrayBufferTarget } from './mp4-muxer.mjs';
+import { estimateCaptions, matchCaptions, scriptSrt, transcriptSrt } from './caption-sync.mjs';
+
+import { importLegacyRender, loadBatch, loadJob, loadLatestJob, removeCompletedJob, resetJob, saveBatch, saveJob } from './render-storage.mjs';
+
+const checkpointSeconds = 2;
+const sampleRate = 48000;
+const resolutions = new Map([
+  ['480', { width: 854, height: 480, bitrate: 2_000_000, avc: 'avc1.42001e', vp9: 'vp09.00.31.08', avc60: 'avc1.42001f', vp960: 'vp09.00.31.08' }],
+  ['720', { width: 1280, height: 720, bitrate: 4_000_000, avc: 'avc1.42001f', vp9: 'vp09.00.31.08', avc60: 'avc1.420020', vp960: 'vp09.00.40.08' }],
+  ['1080', { width: 1920, height: 1080, bitrate: 10_000_000, avc: 'avc1.420028', vp9: 'vp09.00.40.08', avc60: 'avc1.42002a', vp960: 'vp09.00.41.08' }]
+]);
+
+const form = document.querySelector('#converter');
+const status = document.querySelector('#status');
+const settings = document.querySelector('#settings');
+const progressArea = document.querySelector('#progress-area');
+const progress = document.querySelector('#progress');
+const stopRender = document.querySelector('#stop-render');
+let renderController;
+
+stopRender.addEventListener('click', () => {
+  stopRender.disabled = true;
+  renderController?.abort(new Error('Rendering stopped.'));
+  report('Stopping render…');
+});
+const percent = document.querySelector('#percent');
+const saved = document.querySelector('#saved');
+const savedSources = document.querySelector('#saved-sources');
+const activity = document.querySelector('#activity');
+const recovery = document.querySelector('#recovery');
+const resume = document.querySelector('#resume');
+const restart = document.querySelector('#restart');
+const detection = document.querySelector('#detection');
+const videoList = document.querySelector('#video-list');
+const videoCount = document.querySelector('#video-count');
+const exportList = document.querySelector('#exports');
+const submit = form.querySelector('[type="submit"]');
+const durationSetting = document.querySelector('#duration-setting');
+const durationInput = form.elements.durationSeconds;
+const renameDialog = document.querySelector('#rename-dialog');
+const pasteDialog = document.querySelector('#paste-dialog');
+const htmlCode = document.querySelector('#html-code');
+const pastedSource = document.querySelector('#pasted-source');
+const downloadName = document.querySelector('#download-name');
+let pendingDownload;
+const autoRatio = document.querySelector('#auto-ratio');
+const subtitleDownload = document.querySelector('#subtitle-download');
+const subtitlePreview = document.querySelector('#subtitle-preview');
+const subtitleTiming = document.querySelector('#subtitle-timing');
+const subtitleText = document.querySelector('#subtitle-text');
+const subtitleError = document.querySelector('#subtitle-error');
+const { html: sourceInput, sourceVideo, aspectRatio } = form.elements;
+let shownProgress = 0;
+let busy = false;
+let sourceFile;
+let detectedVideos = [];
+let scanNumber = 0;
+let recoveryJob;
+let retrySelectedFile = false;
+let lastStartedJob;
+const downloads = new Set();
+const tabJobKey = 'html-mp4-tab-render';
+const previousJobKey = 'html-mp4-previous-render';
+const restoreProject = document.querySelector('#restore-project');
+let currentJobId;
+let previousJobId;
+const renderLock = (id) => 'documentary-mp4-render:' + id;
+
+function rememberJob(id) {
+  currentJobId = id === 'new' ? undefined : id;
+  try { sessionStorage.setItem(tabJobKey, id); } catch { /* The profile-wide recovery remains available. */ }
+}
+
+async function recoverTabJob() {
+  let id;
+  try { id = sessionStorage.getItem(tabJobKey); } catch { /* Try the most recent saved job instead. */ }
+  if (id === 'new') return undefined;
+  const ownJob = id ? await loadJob(id) : undefined;
+  if (ownJob) return ownJob;
+  const recent = await loadLatestJob();
+  if (recent) {
+    const locks = await navigator.locks?.query();
+    if (!recent.output && locks?.held.some(({ name }) => name === renderLock(recent.id))) return undefined;
+    return recent;
+  }
+  if (navigator.locks) {
+    return navigator.locks.request('documentary-mp4-render', { ifAvailable: true }, (lock) =>
+      lock ? importLegacyRender() : undefined);
+  }
+}
+
+function outputSize(resolution, ratio) {
+  const output = resolutions.get(resolution);
+  return ratio === '9:16' ? { ...output, width: output.height, height: output.width } : output;
+}
+
+function report(message, value = shownProgress, isError = false) {
+  progressArea.hidden = false;
+  const next = Number.isFinite(value) ? Math.min(100, Math.max(shownProgress, Math.floor(value * 10) / 10)) : shownProgress;
+  const label = next.toFixed(1).replace(/\.0$/, '') + '%';
+  if (next !== shownProgress || percent.textContent !== label) {
+    shownProgress = next;
+    progress.value = next;
+    percent.textContent = label;
+  }
+  if (status.textContent !== message) status.textContent = message;
+  if (isError) status.dataset.severity = 'error';
+  else delete status.dataset.severity;
+}
+
+function reportFrame(frame, total, fps) {
+  report('Rendering video', videoProgress(frame, total));
+  activity.hidden = false;
+  activity.textContent = frame.toLocaleString() + ' / ' + total.toLocaleString() +
+    ' frames · ' + (frame / fps).toFixed(1) + ' s of video';
+}
+
+function savedPoint(job) {
+  savedSources.textContent = 'Saved HTML: ' + (job.html.name || 'Studio HTML') +
+    (job.voice ? ' · Saved voice-over: ' + (job.voice.name || 'Voice-over') : '');
+  savedSources.hidden = false;
+  const seconds = (job.nextFrame / job.fps).toFixed(1);
+  saved.textContent = job.nextFrame ? 'Saved through ' + seconds + ' s · ' +
+    job.nextFrame.toLocaleString() + ' frames' : 'Source files saved on this device.';
+}
+
+class RenderTimeout extends Error {}
+class FrameCaptureError extends Error {}
+class VideoEncodingError extends Error {}
+class RenderBusyError extends Error {}
+
+function deadline(promise, seconds, message) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new RenderTimeout(message)), seconds * 1000);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+function videoProgress(frame, total) {
+  return 95 * frame / total;
+}
+const download = document.querySelector('#download');
+
+function studioBridge() {
+  const requestFrame = window.requestAnimationFrame.bind(window);
+  const cancelFrame = window.cancelAnimationFrame.bind(window);
+  const pendingFrames = new Map();
+  let nextFrameId = 1;
+  let steppedFrames = false;
+  window.requestAnimationFrame = (callback) => {
+    const id = nextFrameId++;
+    const nativeId = steppedFrames ? undefined : requestFrame((timestamp) => {
+      pendingFrames.delete(id);
+      callback(timestamp);
+    });
+    pendingFrames.set(id, { callback, nativeId });
+    return id;
+  };
+  window.cancelAnimationFrame = (id) => {
+    const frame = pendingFrames.get(id);
+    if (frame?.nativeId !== undefined) cancelFrame(frame.nativeId);
+    pendingFrames.delete(id);
+  };
+
+  function stepAnimation(fps) {
+    steppedFrames = true;
+    for (const { nativeId } of pendingFrames.values()) {
+      if (nativeId !== undefined) cancelFrame(nativeId);
+    }
+    const clock = performance.now.bind(performance);
+    const wallClock = Date.now;
+    const begin = clock();
+    const wallBegin = wallClock();
+    let next = 0;
+    return (time) => {
+      const end = Math.round(time * fps);
+      try {
+        while (next <= end && pendingFrames.size) {
+          const offset = next++ * 1000 / fps;
+          performance.now = () => begin + offset;
+          Date.now = () => wallBegin + Math.round(offset);
+          for (const id of [...pendingFrames.keys()]) {
+            const pending = pendingFrames.get(id);
+            if (!pending) continue;
+            pendingFrames.delete(id);
+            pending.callback(begin + offset);
+          }
+        }
+      } finally {
+        performance.now = clock;
+        Date.now = wallClock;
+      }
+    };
+  }
+
+  function legacySources() {
+    return Array.from(document.querySelectorAll('video, canvas#docCanvas, canvas#stage, canvas[data-export-video]'))
+      .filter((element) => element instanceof HTMLVideoElement ||
+        (typeof window[element.dataset.drawFrame || 'drawFrame'] === 'function' &&
+          (Number(element.dataset.duration) > 0 || (typeof state !== 'undefined' && state.totalDuration > 0))));
+  }
+
+  function elementFor(data) {
+    if (Number.isInteger(data.sourceKey)) return document.querySelectorAll('video, canvas')[data.sourceKey];
+    return data.sourceIndex === undefined ? document.querySelector('canvas#docCanvas, canvas#stage')
+      : legacySources()[data.sourceIndex];
+  }
+
+  function motionVariants(canvas) {
+    if (canvas.id !== 'stage' || typeof VIDEO_DATA === 'undefined' || !VIDEO_DATA ||
+        typeof switchVideo !== 'function' || typeof renderFrame !== 'function' ||
+        typeof export1080pMP4 !== 'function') return [];
+    return Object.entries(VIDEO_DATA).filter(([id, video]) => /^\d+$/.test(id) &&
+      typeof video?.name === 'string' && Array.isArray(video.shots) && video.shots.length)
+      .map(([id, video]) => ({
+        id: Number(id),
+        title: document.getElementById('btnVid' + id)?.textContent
+          .replace(/^.*?\d+\.\s*/, '').replace(/\s*\(\d+ Shots\)\s*$/i, '').trim() || video.name
+      }));
+  }
+
+  function documentaryVariants(canvas) {
+    if (canvas.id !== 'docCanvas' || typeof modeStores === 'undefined' || !modeStores ||
+        typeof appState === 'undefined' || !appState || typeof switchTab !== 'function' ||
+        typeof drawFrame !== 'function' || typeof analyseVoice !== 'function' ||
+        typeof alignScenes !== 'function') return [];
+    return [['shorts', 'Shorts'], ['long', 'Long Video']].flatMap(([id, title]) => {
+      const store = modeStores[id];
+      return store && Array.isArray(store.scenes) && store.scenes.length ? [{ id, title, store }] : [];
+    });
+  }
+
+  function canvasVariants(canvas) {
+    return [...motionVariants(canvas), ...documentaryVariants(canvas)];
+  }
+
+  function selectVariant(variant) {
+    if (variant.store) switchTab(variant.id);
+    else switchVideo(variant.id);
+  }
+
+  function prepareDocumentaryCanvas(stage, store, width, height) {
+    const scale = Math.min(1, width / store.width, height / store.height);
+    if (scale < 1) {
+      stage.width = Math.round(store.width * scale);
+      stage.height = Math.round(store.height * scale);
+      stage.getContext('2d').setTransform(stage.width / store.width, 0, 0, stage.height / store.height, 0, 0);
+    }
+    if (typeof drawBoardCard === 'function') {
+      const original = drawBoardCard;
+      drawBoardCard = (context, scene, index, time, active, alpha, shorts) => {
+        if (!active) {
+          const { a, b, c, d, e, f } = context.getTransform();
+          const { x, y } = scene.boardPos;
+          const screenX = a * x + c * y + e;
+          const screenY = b * x + d * y + f;
+          // Include card rotation, pin, and shadow beyond the paper's edges.
+          const halfWidth = shorts ? 500 : 430;
+          const halfHeight = shorts ? 760 : 330;
+          const padX = Math.abs(a) * halfWidth + Math.abs(c) * halfHeight + 64;
+          const padY = Math.abs(b) * halfWidth + Math.abs(d) * halfHeight + 64;
+          if (screenX + padX < 0 || screenX - padX > stage.width ||
+              screenY + padY < 0 || screenY - padY > stage.height) return;
+        }
+        original(context, scene, index, time, active, alpha, shorts);
+      };
+    }
+  }
+
+  function canvasTimeline(canvas, singleCanvas, store, durationOverride, fps) {
+    const exports = window.videoExport;
+    const contracts = Array.isArray(exports) ? exports : [exports];
+    const target = contracts.find((contract) => contract &&
+      (contract.canvas === canvas ||
+       (canvas.id && typeof contract.canvas === 'string' && contract.canvas.replace(/^#/, '') === canvas.id) ||
+       (contracts.length === 1 && singleCanvas && !contract.canvas)));
+    const studioState = typeof state === 'undefined' ? undefined : state;
+    const declared = canvas.dataset.drawFrame;
+    const seconds = Number(store?.totalDuration) || Number(canvas.dataset.duration) || Number(canvas.dataset.durationMs) / 1000 ||
+      Number(target?.duration ?? target?.durationSeconds) || Number(target?.durationMs) / 1000 ||
+      Number(studioState?.totalDuration) ||
+      (typeof TOTAL_DURATION === 'undefined' ? 0 : Number(TOTAL_DURATION)) ||
+      (typeof DURATION_SECONDS === 'undefined' ? 0 : Number(DURATION_SECONDS)) ||
+      (typeof DURATION === 'undefined' ? 0 : Number(DURATION)) ||
+      (typeof totalDuration === 'undefined' ? 0 : Number(totalDuration)) ||
+      (typeof durationSeconds === 'undefined' ? 0 : Number(durationSeconds)) ||
+      (typeof duration === 'undefined' || typeof duration !== 'number' ? 0 : duration);
+    const isStudio = (canvas.id === 'docCanvas' || canvas.id === 'stage') && Boolean(store || studioState?.totalDuration) &&
+      typeof analyseVoice === 'function' && typeof alignScenes === 'function';
+    const globalDraw = [typeof drawFrame === 'undefined' ? undefined : drawFrame,
+      typeof renderFrame === 'undefined' ? undefined : renderFrame,
+      typeof renderAt === 'undefined' ? undefined : renderAt,
+      typeof seekTo === 'undefined' ? undefined : seekTo].find((renderer) => typeof renderer === 'function');
+    const draw = declared ? window[declared] : (target?.renderFrame || target?.drawFrame || target?.renderAt || target?.seek ||
+      (canvas.matches('#docCanvas, #stage') || singleCanvas ? globalDraw : undefined));
+    const canStep = !draw && !declared && (singleCanvas || canvas.hasAttribute('data-export-video')) && pendingFrames.size > 0;
+    const context = canvasContexts.get(canvas);
+    const renderable = context !== 'webgpu' && (typeof draw === 'function' || canStep) && canvas.width > 0 && canvas.height > 0;
+    const needsDuration = renderable && !seconds && !isStudio;
+    const total = needsDuration ? Number(durationOverride) : seconds;
+    const supported = renderable && Number.isFinite(total) && total > 0 && total <= 600;
+    const unit = canvas.dataset.timeUnit ?? target?.timeUnit;
+    const render = typeof draw === 'function' ? (time) => draw.call(target ?? window,
+      unit === 'ms' ? time * 1000 : unit === 'frames' ? Math.round(time * (target?.fps || fps || 30)) : time) : undefined;
+    return { seconds: total, supported, needsDuration, draw: render, isStudio };
+  }
+
+  async function videoFiles(video) {
+    const declared = [video.getAttribute('src'), ...Array.from(video.querySelectorAll('source[src]'),
+      (source) => source.getAttribute('src'))].filter(Boolean);
+    const urls = [...new Set(declared.length ? declared : [video.currentSrc].filter(Boolean))];
+    const files = video.srcObject instanceof Blob ? [video.srcObject] : [];
+    for (const url of urls) {
+      if (!url.startsWith('blob:')) files.push(url);
+      else {
+        try { files.push(await (await fetch(url)).blob()); } catch { /* This blob URL is unavailable. */ }
+      }
+    }
+    return files;
+  }
+
+  async function canvasIssue(canvas, timeline) {
+    const context = canvasContexts.get(canvas);
+    if (context === 'webgpu') return 'This canvas uses WebGPU, which the converter cannot capture.';
+    if (unavailableContexts.has(canvas) && !context) return 'Your browser could not start this canvas graphics context.';
+    if (!timeline.supported && !timeline.needsDuration) return 'This canvas needs a playable animation timeline and a duration of up to 10 minutes.';
+    try {
+      if (timeline.draw) await timeline.draw(0);
+      const probe = new OffscreenCanvas(1, 1).getContext('2d');
+      probe.drawImage(canvas, 0, 0, 1, 1);
+      probe.getImageData(0, 0, 1, 1);
+    } catch {
+      return 'The converter could not draw or read this canvas. Check that its scripts and assets are embedded in the HTML.';
+    }
+  }
+
+  const canvasContexts = new WeakMap();
+  const unavailableContexts = new WeakSet();
+  const getContext = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (kind, options) {
+    let context;
+    if ((this.id === 'docCanvas' || this.id === 'stage') && kind === '2d') {
+      context = getContext.call(this, kind, { ...options, willReadFrequently: true });
+    } else if (kind === 'webgl' || kind === 'webgl2' || kind === 'experimental-webgl') {
+      context = getContext.call(this, kind, { ...options, preserveDrawingBuffer: true });
+    } else {
+      context = getContext.call(this, kind, options);
+    }
+    if (context) canvasContexts.set(this, kind);
+    else if (kind.startsWith('webgl') || kind === 'experimental-webgl' || kind === 'webgpu') unavailableContexts.add(this);
+    return context;
+  };
+
+  function connect({ source, data, ports }) {
+    if (source !== parent || data !== 'studio-export' || !ports[0]) return;
+    window.removeEventListener('message', connect);
+    const port = ports[0];
+    window.addEventListener('pagehide', () => port.close(), { once: true });
+    let stage;
+    let capture;
+    let captureContext;
+    let jpegCanvas;
+    let draw;
+    let duration;
+    let selectedStore;
+    let captionScenes;
+    window.addEventListener('message', async ({ source, data }) => {
+      if (source !== parent || data?.kind !== 'studio-request') return;
+      try {
+        if (data.type === 'inspect') {
+          const elements = Array.from(document.querySelectorAll('video, canvas'));
+          const legacy = legacySources();
+          const singleCanvas = document.querySelectorAll('canvas').length === 1;
+          const videos = [];
+          for (const [sourceKey, element] of elements.entries()) {
+            const native = element instanceof HTMLVideoElement;
+            const timeline = native ? undefined : canvasTimeline(element, singleCanvas);
+            const base = {
+              sourceKey,
+              legacyIndex: legacy.indexOf(element),
+              type: native ? 'video' : (timeline.isStudio ? 'studio' : 'canvas'),
+              title: (element.dataset.exportVideo || element.getAttribute('aria-label') || element.title ||
+                (elements.length === 1 ? document.title : '')).trim().slice(0, 100),
+              width: Number(element.dataset.width) || element.width,
+              height: Number(element.dataset.height) || element.height
+            };
+            if (native) {
+              videos.push({ ...base, files: await videoFiles(element) });
+              continue;
+            }
+            const variants = canvasVariants(element);
+            if (!variants.length) {
+              const issue = await canvasIssue(element, timeline);
+              videos.push({ ...base, supported: !issue, needsDuration: timeline.needsDuration, issue });
+              continue;
+            }
+            for (const variant of variants) {
+              let issue;
+              try {
+                selectVariant(variant);
+                issue = await canvasIssue(element, canvasTimeline(element, singleCanvas, variant.store));
+              } catch {
+                issue = 'The converter could not open this animation in the studio.';
+              }
+              videos.push({ ...base, title: variant.title.slice(0, 100), variantId: variant.id, supported: !issue, issue,
+                type: variant.store ? 'studio' : base.type, width: element.width, height: element.height });
+            }
+          }
+          port.postMessage({ videos });
+        } else if (data.type === 'source') {
+          const video = elementFor(data);
+          if (!(video instanceof HTMLVideoElement)) throw new Error('The selected video is missing from the HTML.');
+          port.postMessage({ files: await videoFiles(video) });
+        } else if (data.type === 'setup') {
+          await document.fonts.ready;
+          stage = elementFor(data);
+          if (stage instanceof HTMLCanvasElement && data.variantId !== undefined) {
+            const variant = canvasVariants(stage).find(({ id }) => id === data.variantId);
+            if (!variant) {
+              throw new Error('The selected video is missing from this studio.');
+            }
+            selectVariant(variant);
+            selectedStore = variant.store;
+            if (!selectedStore && typeof toggleRatio === 'function' && (stage.height > stage.width) !== (data.height > data.width)) toggleRatio();
+          }
+          const timeline = stage instanceof HTMLCanvasElement &&
+            canvasTimeline(stage, document.querySelectorAll('canvas').length === 1, selectedStore, data.durationOverride, data.fps);
+          if (!timeline?.supported) {
+            throw new Error('The selected canvas needs a frame renderer and a finite duration.');
+          }
+          draw = timeline.draw ?? stepAnimation(data.fps);
+          if (selectedStore) prepareDocumentaryCanvas(stage, selectedStore, data.width, data.height);
+          const captionState = selectedStore ? appState : (typeof state === 'undefined' ? undefined : state);
+          if (captionState && typeof data.captionsEnabled === 'boolean' && 'captionsEnabled' in captionState) {
+            captionState.captionsEnabled = data.captionsEnabled;
+          }
+          capture = new OffscreenCanvas(data.width, data.height);
+          captureContext = capture.getContext('2d', { alpha: false, willReadFrequently: true });
+          if (data.useJpeg) {
+            jpegCanvas = document.createElement('canvas');
+            jpegCanvas.width = capture.width;
+            jpegCanvas.height = capture.height;
+          }
+          let pauses = [];
+          if (data.voice) {
+            if (typeof analyseVoice !== 'function' || typeof alignScenes !== 'function') {
+              throw new Error('This studio does not support voice-over alignment.');
+            }
+            let analysis;
+            if (stage.id === 'stage' && document.getElementById('voiceInput')) {
+              // This studio decodes the original recording inside its own analyser.
+              analysis = await analyseVoice(await data.voiceFile.arrayBuffer());
+            } else {
+              const channels = data.voice.channels;
+              const buffer = new AudioBuffer({
+                length: channels[0].length,
+                numberOfChannels: channels.length,
+                sampleRate: data.voice.sampleRate
+              });
+              channels.forEach((channel, index) => buffer.copyToChannel(channel, index));
+              analysis = await analyseVoice(buffer);
+            }
+            if (selectedStore) alignScenes(selectedStore, analysis);
+            else alignScenes(analysis);
+            pauses = analysis.pauses ?? [];
+          }
+          let mode;
+          let scenes = [];
+          if (selectedStore) {
+            if (typeof drawCaptions === 'function' && typeof countWords === 'function') {
+              mode = 'documentary-scenes';
+              captionScenes = selectedStore.scenes;
+            }
+          } else if (timeline.isStudio && typeof SCENES !== 'undefined' && Array.isArray(SCENES)) {
+            if (typeof drawCaptions === 'function' && typeof wrapDevanagariWords === 'function' &&
+                typeof countWords === 'function') {
+              mode = 'scenes';
+              captionScenes = SCENES;
+            } else if (SCENES.length === 1 && typeof drawSynchronizedCaptions === 'function' &&
+                       Array.isArray(state.wordTimings) && state.wordTimings.length) {
+              mode = 'word-timings';
+              scenes = [{ text: state.wordTimings.map(({ word }) => word).join(' '), startTime: 0, endTime: state.sceneEnd,
+                wordStarts: state.wordTimings.map(({ start }) => start) }];
+            }
+          }
+          if (captionScenes) scenes = captionScenes.map(({ text, startTime, endTime }) => ({ text, startTime, endTime }));
+          duration = selectedStore ? selectedStore.totalDuration
+            : (data.voice && timeline.isStudio && typeof state !== 'undefined' ? state.totalDuration : timeline.seconds);
+          port.postMessage({ duration, scenes, pauses, mode });
+        } else if (data.type === 'captions') {
+          if (data.mode === 'word-timings') {
+            if (data.syncScenes) {
+              const [starts] = data.times;
+              state.wordTimings = state.wordTimings.map(({ word }, i) => ({
+                word,
+                start: starts[i],
+                end: starts[i + 1] ?? state.voiceDuration
+              }));
+              if (state.wordTimings[2]) state.stampTriggerTime = state.wordTimings[2].end;
+            }
+            port.postMessage({ ready: true });
+            return;
+          }
+          if (!captionScenes) throw new Error('The studio caption timeline is missing.');
+          if (data.syncScenes) {
+            for (let i = 1; i < captionScenes.length; i++) {
+              const boundary = data.times[i][0];
+              if (boundary > captionScenes[i - 1].startTime + 0.1 && boundary < captionScenes[i].endTime - 0.1) {
+                captionScenes[i - 1].endTime = boundary;
+                captionScenes[i].startTime = boundary;
+              }
+            }
+          }
+          const draw = drawCaptions;
+          const byScene = new Map(captionScenes.map((scene, index) => [scene, data.times[index]]));
+          const reveal = (scene, currentTime) => {
+            const starts = byScene.get(scene);
+            if (!starts?.length) return undefined;
+            const firstUnspoken = starts.findIndex((start) => start > currentTime);
+            const count = firstUnspoken === -1 ? starts.length : firstUnspoken;
+            return (count - 0.5) / starts.length;
+          };
+          if (data.mode === 'documentary-scenes') {
+            drawCaptions = (ctx, store, scene, time) => {
+              const ratio = reveal(scene, time);
+              if (ratio === undefined) return draw(ctx, store, scene, time);
+              if (ratio > 0) draw(ctx, store, scene, scene.startTime + ratio * Math.max(0.4, scene.endTime - scene.startTime) * 0.94);
+            };
+          } else drawCaptions = (ctx, scene, time, length) => {
+            const ratio = reveal(scene, scene.startTime + time);
+            if (ratio === undefined) return draw(ctx, scene, time, length);
+            if (ratio > 0) draw(ctx, scene, ratio * Math.max(0.4, length * 0.92), length);
+          };
+          port.postMessage({ ready: true });
+        } else if (data.type === 'frame') {
+          await draw(Math.min(data.time, duration));
+          const scale = Math.min(capture.width / stage.width, capture.height / stage.height);
+          const width = stage.width * scale;
+          const height = stage.height * scale;
+          captureContext.fillRect(0, 0, capture.width, capture.height);
+          captureContext.drawImage(stage, (capture.width - width) / 2, (capture.height - height) / 2, width, height);
+          if (!jpegCanvas) {
+            const bitmap = capture.transferToImageBitmap();
+            try {
+              port.postMessage({ bitmap }, [bitmap]);
+              return;
+            } catch {
+              jpegCanvas = document.createElement('canvas');
+              jpegCanvas.width = capture.width;
+              jpegCanvas.height = capture.height;
+              jpegCanvas.getContext('2d').drawImage(bitmap, 0, 0);
+              bitmap.close();
+            }
+          } else {
+            jpegCanvas.getContext('2d').drawImage(capture, 0, 0);
+          }
+          port.postMessage({ image: jpegCanvas.toDataURL('image/jpeg', 0.94) });
+        }
+      } catch (error) {
+        port.postMessage({ error: error.message });
+      }
+    });
+    port.postMessage({ ready: true });
+  }
+  window.addEventListener('message', connect);
+}
+
+function connectStudio(html) {
+  const iframe = document.createElement('iframe');
+  iframe.setAttribute('aria-hidden', 'true');
+  iframe.tabIndex = -1;
+  iframe.style.cssText = 'position:fixed;top:0;left:0;width:1280px;height:720px;transform:scale(.002);transform-origin:top left;opacity:.01;pointer-events:none;border:0';
+  iframe.sandbox = 'allow-scripts';
+  const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; connect-src blob:; font-src data:; form-action 'none'; base-uri 'none'";
+  const script = '<script>(' + studioBridge.toString() + ')();</script>';
+  iframe.srcdoc = '<!doctype html><meta http-equiv="Content-Security-Policy" content="' +
+    policy + '">' + script + html.replace(/^[\uFEFF\s]*<!doctype html[^>]*>/i, '');
+
+  const channel = new MessageChannel();
+  const exchange = (send, step) => deadline(new Promise((resolve, reject) => {
+    channel.port1.onmessage = ({ data }) => {
+      if (data.error) reject(new Error(data.error));
+      else resolve(data);
+    };
+    channel.port1.onmessageerror = () => reject(new RenderTimeout('Could not receive ' + step + '.'));
+    send();
+  }), document.hidden ? 120 : step.startsWith('frame ') ? 12 : 30, 'The studio timed out during ' + step + '.');
+  const ready = exchange(() => {
+    iframe.addEventListener('load', () => {
+      iframe.contentWindow.postMessage('studio-export', '*', [channel.port2]);
+    }, { once: true });
+    document.body.append(iframe);
+  }, 'startup');
+  return {
+    ready,
+    send: (data, transfer = []) => exchange(
+      () => iframe.contentWindow.postMessage({ ...data, kind: 'studio-request' }, '*', transfer),
+      data.index === undefined ? data.type : 'frame ' + (data.index + 1)
+    ),
+    close() {
+      channel.port1.close();
+      iframe.remove();
+    }
+  };
+}
+
+function sourceRatio(video) {
+  return video.height > video.width ? '9:16' : '16:9';
+}
+
+function updateSourceSelection() {
+  const video = detectedVideos[sourceVideo.selectedIndex];
+  const supported = Boolean(video?.supported);
+  durationInput.required = supported && Boolean(video.needsDuration);
+  durationInput.disabled = !durationInput.required;
+  durationSetting.hidden = durationInput.disabled;
+  submit.hidden = !supported;
+  submit.disabled = !supported;
+  autoRatio.textContent = supported ? 'Auto · ' + sourceRatio(video) : 'Auto';
+  if (retrySelectedFile) recovery.hidden = !supported;
+  if (video && !supported) {
+    detection.hidden = false;
+    detection.dataset.severity = 'error';
+    detection.textContent = video.issue || 'This video could not be opened or is longer than 10 minutes.';
+  } else if (supported) {
+    detection.hidden = true;
+  }
+}
+
+async function inspectSource(file, restored) {
+  const scan = ++scanNumber;
+  sourceFile = file;
+  detectedVideos = [];
+  durationSetting.hidden = true;
+  durationInput.required = false;
+  durationInput.disabled = true;
+  durationInput.value = restored?.durationOverride ?? '';
+  videoList.hidden = true;
+  submit.hidden = true;
+  submit.disabled = true;
+  autoRatio.textContent = 'Auto';
+  detection.hidden = !file;
+  delete detection.dataset.severity;
+  if (!file) return;
+  detection.textContent = 'Detecting videos…';
+  let studio;
+  try {
+    studio = connectStudio(await file.text());
+    await studio.ready;
+    const { videos } = await studio.send({ type: 'inspect' });
+    studio.close();
+    studio = undefined;
+    if (scan !== scanNumber) return;
+    await Promise.all(videos.map(async (video) => {
+      if (video.type !== 'video') return;
+      const dimensions = await probeEmbeddedVideo(video.files);
+      delete video.files;
+      if (dimensions) Object.assign(video, dimensions, { supported: true });
+    }));
+    if (scan !== scanNumber) return;
+    detectedVideos = videos;
+    if (!videos.length) {
+      detection.dataset.severity = 'error';
+      detection.textContent = '0 videos detected. Select HTML with embedded videos or a supported studio timeline.';
+      return;
+    }
+    const options = videos.map(({ type, title, supported }, index) => new Option(
+      'Video ' + (index + 1) + ' · ' + (title || (type === 'video' ? 'Embedded video' : 'Canvas animation')) +
+        (supported ? '' : ' · Unsupported'), index
+    ));
+    sourceVideo.replaceChildren(...options);
+    const restoredIndex = videos.findIndex((video) => restored?.sourceKey === undefined
+      ? video.legacyIndex === restored?.sourceIndex
+      : video.sourceKey === restored.sourceKey && video.variantId === restored.variantId);
+    const firstSupported = videos.findIndex((video) => video.supported);
+    sourceVideo.selectedIndex = restoredIndex >= 0 ? restoredIndex : Math.max(0, firstSupported);
+    const supportedCount = videos.filter((video) => video.supported).length;
+    videoCount.textContent = videos.length + (videos.length === 1 ? ' video detected' : ' videos detected') +
+      (supportedCount === videos.length ? '' : ' · ' + supportedCount + ' supported');
+    videoList.hidden = false;
+    updateSourceSelection();
+  } catch (error) {
+    if (scan === scanNumber) {
+      detection.dataset.severity = 'error';
+      detection.textContent = 'Could not detect videos. ' + error.message;
+    }
+  } finally {
+    studio?.close();
+  }
+}
+
+function mediaEvent(video, name, message) {
+  return new Promise((resolve, reject) => {
+    const controller = new AbortController();
+    const options = { once: true, signal: controller.signal };
+    const timer = setTimeout(() => finish(new Error(message)), 15000);
+    function finish(error) {
+      clearTimeout(timer);
+      controller.abort();
+      if (error) reject(error);
+      else resolve();
+    }
+    video.addEventListener(name, () => finish(), options);
+    video.addEventListener('error', () => finish(new Error(message)), options);
+  });
+}
+
+function allowedVideoSource(file) {
+  return file instanceof Blob || (typeof file === 'string' && /^(data:video\/|https:\/\/)/i.test(file));
+}
+
+async function probeEmbeddedVideo(files) {
+  const video = document.createElement('video');
+  video.crossOrigin = 'anonymous';
+  video.preload = 'metadata';
+  for (const file of files) {
+    if (!allowedVideoSource(file)) continue;
+    const objectUrl = file instanceof Blob ? URL.createObjectURL(file) : undefined;
+    try {
+      const ready = mediaEvent(video, 'loadedmetadata', 'Video metadata could not be read.');
+      video.src = objectUrl ?? file;
+      await ready;
+      if (video.videoWidth > 0 && video.videoHeight > 0 && video.duration > 0 && video.duration <= 600) {
+        return { width: video.videoWidth, height: video.videoHeight };
+      }
+    } catch {
+      // Try another source supplied by this video element.
+    } finally {
+      video.removeAttribute('src');
+      video.load();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    }
+  }
+}
+
+async function loadEmbeddedVideo(job) {
+  const studio = connectStudio(await job.html.text());
+  let files;
+  try {
+    await studio.ready;
+    ({ files } = await studio.send({ type: 'source', sourceIndex: job.sourceIndex, sourceKey: job.sourceKey }));
+  } finally {
+    studio.close();
+  }
+  const media = document.createElement('video');
+  media.preload = 'auto';
+  media.muted = true;
+  for (const file of files) {
+    if (!allowedVideoSource(file)) continue;
+    let url;
+    let opened = false;
+    try {
+      let blob = file;
+      if (typeof file === 'string') {
+        const response = await fetch(file, { credentials: 'omit', referrerPolicy: 'no-referrer',
+          signal: AbortSignal.timeout(60000) });
+        if (!response.ok) continue;
+        blob = await response.blob();
+      }
+      url = URL.createObjectURL(blob);
+      const loaded = mediaEvent(media, 'loadeddata', 'The browser could not decode this video.');
+      media.src = url;
+      await loaded;
+      if (!media.videoWidth || !Number.isFinite(media.duration) || media.duration <= 0) continue;
+      opened = true;
+      return { media, blob, close: () => close(url) };
+    } catch (error) {
+      console.info('Could not read this video source.', error);
+    } finally {
+      if (url && !opened) close(url);
+    }
+  }
+  throw new Error('The selected video could not be opened. Use an embedded video or a public HTTPS video link that permits cross-origin access.');
+
+  function close(url) {
+    media.removeAttribute('src');
+    media.load();
+    URL.revokeObjectURL(url);
+  }
+}
+
+function embeddedRenderer(media, width, height) {
+  const canvas = new OffscreenCanvas(width, height);
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const scale = Math.min(width / media.videoWidth, height / media.videoHeight);
+  const scaledWidth = media.videoWidth * scale;
+  const scaledHeight = media.videoHeight * scale;
+  return {
+    async send({ type, time }) {
+      if (type === 'setup') return { duration: media.duration, scenes: [] };
+      const position = Math.min(time, media.duration);
+      if (Math.abs(media.currentTime - position) > 0.000001) {
+        const seek = mediaEvent(media, 'seeked', 'The embedded video did not seek to its next frame.');
+        media.currentTime = position;
+        await seek;
+      }
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(media, (width - scaledWidth) / 2, (height - scaledHeight) / 2, scaledWidth, scaledHeight);
+      return { bitmap: canvas.transferToImageBitmap() };
+    },
+    close() {}
+  };
+}
+
+async function selectCodec(Encoder, candidates, error) {
+  for (const [codec, config] of candidates) {
+    try {
+      if ((await Encoder.isConfigSupported(config)).supported) return { codec, config };
+    } catch {
+      // Try the next codec the MP4 container supports.
+    }
+  }
+  throw new Error(error);
+}
+
+async function chooseVideo(output, fps, preferSoftware = false) {
+  const { width, height, bitrate, avc, avc60, vp9, vp960 } = output;
+  const config = {
+    width, height, framerate: fps, bitrate: Math.round(bitrate * (fps === 60 ? 1.4 : 1)),
+    latencyMode: 'quality',
+    ...(preferSoftware ? { hardwareAcceleration: 'prefer-software' } : {})
+  };
+  const h264 = ['avc', { ...config, codec: fps === 60 ? avc60 : avc, avc: { format: 'avc' } }];
+  const webVideo = ['vp9', { ...config, codec: fps === 60 ? vp960 : vp9 }];
+  return selectCodec(VideoEncoder, preferSoftware ? [webVideo, h264] : [h264, webVideo],
+    'This browser has no MP4 encoder for the selected resolution and frame rate.');
+}
+
+async function captureFrame(studio, index, fps) {
+  try {
+    const { bitmap, image } = await studio.send({ type: 'frame', time: index / fps, index });
+    if (bitmap instanceof ImageBitmap) return bitmap;
+    if (typeof image !== 'string' || !image.startsWith('data:image/jpeg;base64,')) {
+      throw new Error('The studio returned an invalid frame.');
+    }
+    const source = new Image();
+    source.src = image;
+    await deadline(source.decode(), 15, 'The browser did not decode the captured frame.');
+    return source;
+  } catch (error) {
+    throw new FrameCaptureError('Frame capture stopped at frame ' + (index + 1) + '. ' + error.message);
+  }
+}
+
+async function encoderStep(step) {
+  try {
+    return await step();
+  } catch (error) {
+    throw new VideoEncodingError('Video encoding stopped. ' + error.message);
+  }
+}
+
+function copyChunk(chunk, metadata) {
+  const data = new Uint8Array(chunk.byteLength);
+  chunk.copyTo(data);
+  return { data, type: chunk.type, timestamp: chunk.timestamp, duration: chunk.duration, metadata };
+}
+
+async function renderVideo(job, narration, { width, height }, useJpeg, media) {
+  const signal = renderController.signal;
+  const fps = job.fps;
+  const studio = media ? embeddedRenderer(media, width, height) : connectStudio(await job.html.text());
+  let encoder;
+  let encoderError;
+  try {
+    report(media ? 'Reading embedded video…' : 'Loading the studio…');
+    await studio.ready;
+    signal.throwIfAborted();
+    const studioNarration = media || job.sourceType === 'canvas' ? undefined : narration;
+    if (studioNarration) report('Analyzing voice-over timing…');
+    const legacyTiming = studioNarration && job.frameCount && !job.analysisRate;
+    const needsRecognition = !job.frameCount && !job.speechPending;
+    const wantSrt = Boolean(job.voice && narration);
+    const audioForAnalysis = studioNarration || (needsRecognition && wantSrt ? narration : undefined);
+    let speech;
+    if (audioForAnalysis && !legacyTiming) {
+      try {
+        speech = await prepareSpeech(audioForAnalysis);
+      } catch (error) {
+        if (studioNarration) throw error;
+        console.info('Could not prepare the voice-over for subtitle recognition.', error);
+      }
+    }
+    const analysisSamples = legacyTiming
+      ? Array.from({ length: narration.numberOfChannels }, (_, i) => narration.getChannelData(i).slice())
+      : studioNarration ? [needsRecognition ? speech.samples.slice() : speech.samples] : [];
+    const { duration, scenes, pauses, mode } = await studio.send({
+      type: 'setup', width, height, fps, useJpeg, sourceIndex: job.sourceIndex, sourceKey: job.sourceKey,
+      variantId: job.variantId,
+      durationOverride: job.durationOverride,
+      voiceFile: job.voice, captionsEnabled: job.captionsEnabled,
+      voice: studioNarration ? {
+        sampleRate: speech?.rate ?? narration.sampleRate,
+        channels: analysisSamples
+      } : undefined
+    }, analysisSamples.map((samples) => samples.buffer));
+    if (!Number.isFinite(duration) || duration <= 0 || duration > 600) {
+      throw new Error('The video duration must be longer than 0 and at most 10 minutes.');
+    }
+    signal.throwIfAborted();
+    const frameCount = Math.ceil(duration * fps);
+    if (job.frameCount && job.frameCount !== frameCount) {
+      throw new Error('The studio timeline changed. Choose Start over to render it again.');
+    }
+
+    if (!job.frameCount) {
+      const hasStudioScript = studioNarration && scenes.length && scenes.every((scene) => typeof scene.text === 'string');
+      let chunks = [];
+      if ((wantSrt || hasStudioScript) && needsRecognition && speech) {
+        // Save this before starting the worker so a tab crash can resume with the same files.
+        job.speechPending = true;
+        await saveJob(job);
+        report('Preparing automatic caption sync…');
+        try {
+          const result = await recognizeSpeech(speech.samples, job.language, report, signal);
+          if (Array.isArray(result)) chunks = result;
+        } catch (error) {
+          if (signal.aborted) {
+            delete job.speechPending;
+            await saveJob(job);
+            throw signal.reason;
+          }
+          console.info('Could not use speech recognition.', error);
+        }
+      }
+      if (hasStudioScript) {
+        const matched = chunks.length ? matchCaptions(scenes, chunks, narration.duration) : null;
+        const times = matched ?? (mode === 'word-timings' && scenes[0].wordStarts
+          ? [scenes[0].wordStarts] : estimateCaptions(scenes, pauses, narration.duration));
+        if (!matched) report('Using pause-based caption timing…');
+        job.caption = { mode, syncScenes: Boolean(matched), times };
+        if (wantSrt) {
+          job.srt = scriptSrt(scenes, times, Math.min(duration, narration.duration), Boolean(matched));
+          job.srtMode = matched ? 'Script matched to voice-over' : 'Estimated HTML script timing';
+        }
+      } else if (wantSrt && chunks.length) {
+        job.srt = transcriptSrt(chunks, Math.min(duration, narration.duration));
+        job.srtMode = 'Transcribed from voice-over';
+      }
+      if (wantSrt && !job.srt) job.srtError = 'SRT unavailable. The app could not get usable captions from this voice-over.';
+      delete job.speechPending;
+      job.frameCount = frameCount;
+      if (speech) job.analysisRate = speech.rate;
+      await saveJob(job);
+    }
+
+    showSubtitles(job);
+
+    if (job.caption) {
+      report('Applying caption timings…');
+      await studio.send({ type: 'captions', ...job.caption });
+    }
+
+    const batchLength = checkpointSeconds * fps;
+    let chunks = [];
+    encoder = new VideoEncoder({
+      output: (chunk, metadata) => chunks.push(copyChunk(chunk, metadata)),
+      error: (error) => { encoderError = new VideoEncodingError('Video encoding stopped. ' + error.message); }
+    });
+    await encoderStep(() => encoder.configure(job.video.config));
+    reportFrame(job.nextFrame, frameCount, fps);
+
+    for (let start = job.nextFrame; start < frameCount; start += batchLength) {
+      const end = Math.min(start + batchLength, frameCount);
+      let lastUpdate = 0;
+      for (let index = start; index < end; index++) {
+        signal.throwIfAborted();
+        if (encoderError) throw encoderError;
+        const source = await captureFrame(studio, index, fps);
+        const timestamp = Math.round(index * 1e6 / fps);
+        let frame;
+        try {
+          frame = new VideoFrame(source, {
+            timestamp, duration: Math.round((index + 1) * 1e6 / fps) - timestamp
+          });
+          encoder.encode(frame, { keyFrame: index === start });
+        } catch (error) {
+          throw encoderError ?? new VideoEncodingError('Video encoding stopped at frame ' + (index + 1) + '. ' + error.message);
+        } finally {
+          frame?.close();
+          if (source instanceof ImageBitmap) source.close();
+        }
+        if (encoder.encodeQueueSize > 16) {
+          report('Waiting for the video encoder…');
+          await encoderStep(() => deadline(new Promise((resolve) => {
+            encoder.addEventListener('dequeue', resolve, { once: true });
+          }), 45, 'The encoder did not respond.'));
+        }
+        if (encoderError) throw encoderError;
+        if (performance.now() - lastUpdate >= 200 || index + 1 === end) {
+          reportFrame(index + 1, frameCount, fps);
+          lastUpdate = performance.now();
+        }
+      }
+      report('Saving rendered frames…');
+      await encoderStep(() => deadline(encoder.flush(), 45, 'The encoder did not respond.'));
+      if (encoderError) throw encoderError;
+      if (chunks.length !== end - start) throw new VideoEncodingError('The encoder returned an incomplete frame batch.');
+      await saveBatch({ ...job, nextFrame: end }, start, chunks);
+      job.nextFrame = end;
+      chunks = [];
+      savedPoint(job);
+    }
+  } finally {
+    studio.close();
+    if (encoder && encoder.state !== 'closed') encoder.close();
+  }
+}
+
+async function assemble(job, narration, { width, height }) {
+  const signal = renderController.signal;
+  signal.throwIfAborted();
+  const { fps, frameCount } = job;
+  let audio;
+  if (narration) {
+    const options = { sampleRate, numberOfChannels: 2, bitrate: 160000 };
+    audio = await selectCodec(AudioEncoder, [
+      ['aac', { ...options, codec: 'mp4a.40.2' }],
+      ['opus', { ...options, codec: 'opus' }]
+    ], 'This browser has no supported MP4 audio encoder.');
+  }
+  const muxer = new Muxer({
+    target: new ArrayBufferTarget(),
+    video: { codec: job.video.codec, width, height, frameRate: fps },
+    ...(audio ? { audio: { codec: audio.codec, numberOfChannels: 2, sampleRate } } : {}),
+    fastStart: 'in-memory'
+  });
+
+  report('Reading saved video frames…', 95);
+  for (let start = 0; start < frameCount; start += checkpointSeconds * fps) {
+    signal.throwIfAborted();
+    const batch = await loadBatch(job.id, start);
+    if (!batch) throw new Error('A saved video segment is missing. Choose Start over.');
+    for (const { data, type, timestamp, duration, metadata } of batch.chunks) {
+      muxer.addVideoChunkRaw(data, type, timestamp, duration, metadata);
+    }
+    report('Reading saved video frames…', 95 + 2 * start / frameCount);
+  }
+
+  if (audio) {
+    report('Processing voice-over…', 97);
+    const offline = new OfflineAudioContext(2, Math.round(frameCount / fps * sampleRate), sampleRate);
+    const source = offline.createBufferSource();
+    source.buffer = narration;
+    source.connect(offline.destination);
+    source.start();
+    const sound = await offline.startRendering();
+    const left = sound.getChannelData(0);
+    const right = sound.getChannelData(1);
+    let encoderError;
+    const encoder = new AudioEncoder({
+      output: (chunk, metadata) => muxer.addAudioChunk(chunk, metadata),
+      error: (error) => { encoderError = error; }
+    });
+    try {
+      encoder.configure(audio.config);
+      for (let offset = 0; offset < sound.length; offset += 960) {
+        signal.throwIfAborted();
+        const size = Math.min(960, sound.length - offset);
+        const planes = new Float32Array(size * 2);
+        planes.set(left.subarray(offset, offset + size));
+        planes.set(right.subarray(offset, offset + size), size);
+        const data = new AudioData({
+          format: 'f32-planar', sampleRate, numberOfFrames: size, numberOfChannels: 2,
+          timestamp: Math.round(offset * 1e6 / sampleRate), data: planes
+        });
+        try { encoder.encode(data); } finally { data.close(); }
+        if (encoder.encodeQueueSize > 32) {
+          await deadline(encoder.flush(), 45, 'The audio encoder stopped responding.');
+        }
+        if (encoderError) throw encoderError;
+        report('Encoding voice-over…', 97 + 2 * offset / sound.length);
+      }
+      await deadline(encoder.flush(), 45, 'The audio encoder stopped responding.');
+      if (encoderError) throw encoderError;
+    } finally {
+      if (encoder.state !== 'closed') encoder.close();
+    }
+  }
+
+  report('Finalizing MP4…', 99);
+  muxer.finalize();
+  return new Blob([muxer.target.buffer], { type: 'video/mp4' });
+}
+
+function filenameStem(name) {
+  return String(name ?? '').trim().replace(/\.(?:html?|mp4|srt)$/i, '')
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '');
+}
+
+function exportName(job, extension) {
+  return (filenameStem(job.html?.name) || 'documentary') + '.' + extension;
+}
+
+document.addEventListener('click', (event) => {
+  const link = event.target.closest('a.download[download][href]');
+  if (!link) return;
+  event.preventDefault();
+  pendingDownload = link;
+  downloadName.value = link.download;
+  renameDialog.showModal();
+  downloadName.setSelectionRange(0, link.download.lastIndexOf('.'));
+});
+
+document.querySelector('#rename-cancel').addEventListener('click', () => renameDialog.close());
+renameDialog.addEventListener('close', () => { pendingDownload = undefined; });
+document.querySelector('#rename-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const source = pendingDownload;
+  if (!source?.hasAttribute('href')) return renameDialog.close();
+  const extension = source.download.slice(source.download.lastIndexOf('.'));
+  const name = filenameStem(downloadName.value) || source.download.slice(0, -extension.length);
+  const link = document.createElement('a');
+  link.href = source.href;
+  link.download = name + extension;
+  renameDialog.close();
+  link.click();
+});
+
+function clearDownload(link, archive = false) {
+  const url = link.getAttribute('href');
+  if (url && archive) {
+    const item = document.createElement('li');
+    const previous = document.createElement('a');
+    previous.className = link.className;
+    previous.href = url;
+    previous.download = link.download;
+    previous.textContent = 'Download ' + link.download;
+    item.append(previous);
+    exportList.prepend(item);
+    exportList.hidden = false;
+    downloads.add(url);
+  } else if (url) URL.revokeObjectURL(url);
+  link.removeAttribute('href');
+  link.hidden = true;
+}
+
+function hideSubtitles(archive = false) {
+  clearDownload(subtitleDownload, archive);
+  subtitlePreview.hidden = true;
+  subtitlePreview.open = false;
+  subtitleError.hidden = true;
+}
+
+function showSubtitles(job) {
+  subtitleError.textContent = job.srtError || '';
+  subtitleError.hidden = !job.srtError;
+  if (!job.srt) return;
+  const filename = exportName(job, 'srt');
+  if (!subtitleDownload.hidden && subtitleDownload.download === filename && subtitleText.textContent === job.srt) return;
+  clearDownload(subtitleDownload);
+  subtitleDownload.href = URL.createObjectURL(new Blob([job.srt], { type: 'application/x-subrip;charset=utf-8' }));
+  subtitleDownload.download = filename;
+  subtitleDownload.hidden = false;
+  subtitleTiming.textContent = job.srtMode;
+  subtitleText.textContent = job.srt;
+  subtitlePreview.hidden = false;
+}
+
+function showDownload(job) {
+  clearDownload(download);
+  download.href = URL.createObjectURL(job.output);
+  download.download = exportName(job, 'mp4');
+  download.hidden = false;
+  saved.textContent = 'MP4 saved on this device.';
+  savedSources.hidden = true;
+  progressArea.dataset.state = 'complete';
+  const sync = (job.sourceType === 'studio' || !job.sourceType) && job.captionsEnabled === false ? ' Captions off.' : job.caption
+    ? (job.caption.syncScenes ? ' Speech-matched captions.' : ' Pause-based captions.')
+    : '';
+  const ratio = job.aspectRatio ?? '16:9';
+  report(job.sourceIndex !== undefined ? 'Video ' + (job.sourceIndex + 1) + ' is ready · ' + ratio + ' · ' + job.resolution + 'p.' + sync
+    : job.resolution + 'p · ' + job.fps + ' FPS video is ready.' + sync, 100);
+  showSubtitles(job);
+}
+
+async function runJob(job) {
+  const output = outputSize(job.resolution, job.aspectRatio);
+  savedPoint(job);
+  report('Preparing ' + job.resolution + 'p · ' + job.fps + ' FPS export…');
+  if (!globalThis.VideoEncoder) throw new Error('Open the converter in a current version of Chrome or Edge.');
+  if (!job.video || (!job.nextFrame && job.video.config.latencyMode !== 'quality')) {
+    job.video = await chooseVideo(output, job.fps, job.preferSoftware);
+    await saveJob(job);
+  }
+  let narration;
+  if (job.voice) {
+    report('Decoding voice-over…');
+    if (!job.voice.size) throw new Error('The voice-over file is empty.');
+    const decoder = new OfflineAudioContext(2, 1, sampleRate);
+    try {
+      narration = await decoder.decodeAudioData(await job.voice.arrayBuffer());
+    } catch (error) {
+      throw new Error('Could not read the voice-over. Select a playable MP3 or WAV and render again.', { cause: error });
+    }
+    if (narration.duration > 600) throw new Error('Voice-over must be at most 600 seconds.');
+    if (!globalThis.AudioEncoder) throw new Error('This browser cannot encode the voice-over.');
+  }
+  let embedded;
+  let mp4;
+  try {
+    if (job.sourceType === 'video') {
+      report('Opening video ' + (job.sourceIndex + 1) + '…');
+      embedded = await loadEmbeddedVideo(job);
+      if (embedded.media.duration > 600) throw new Error('Selected video must be at most 10 minutes.');
+      if (!narration) {
+        const decoder = new OfflineAudioContext(2, 1, sampleRate);
+        try {
+          narration = await decoder.decodeAudioData(await embedded.blob.arrayBuffer());
+        } catch (error) {
+          console.info('The embedded video has no audio the browser can decode.', error);
+        }
+      }
+      if (narration && !globalThis.AudioEncoder) throw new Error('This browser cannot encode the video audio.');
+    }
+    if (!job.frameCount || job.nextFrame < job.frameCount) {
+      await renderVideo(job, narration, output, Boolean(job.useJpeg), embedded?.media);
+    }
+    mp4 = await assemble(job, narration, output);
+  } finally {
+    embedded?.close();
+  }
+  renderController.signal.throwIfAborted();
+  const completed = { ...job, output: mp4 };
+  stopRender.hidden = true;
+  try {
+    await resetJob(completed);
+  } catch (error) {
+    showDownload(completed);
+    saved.textContent = 'MP4 is ready to download. Browser storage could not keep a copy.';
+    saved.dataset.severity = 'error';
+    console.info('Could not keep the finished MP4 in browser storage.', error);
+    return;
+  }
+  showDownload(completed);
+}
+
+function showRecovery(job) {
+  recoveryJob = job;
+  recovery.hidden = false;
+  delete recovery.dataset.single;
+  restart.hidden = false;
+  savedPoint(job);
+  savedSources.textContent += ' · Retry uses these files.';
+  if (job.speechPending) savedSources.textContent += ' · Retry uses pause-based caption timing.';
+  resume.textContent = job.nextFrame ? 'Retry from saved point' : 'Retry render';
+  showSubtitles(job);
+}
+
+function clearRecovery() {
+  recoveryJob = undefined;
+  retrySelectedFile = false;
+  recovery.hidden = true;
+  savedSources.hidden = true;
+  saved.textContent = '';
+  delete saved.dataset.severity;
+}
+
+async function withRenderLock(jobId, work, { selected = false, expected } = {}) {
+  if (busy) return;
+  busy = true;
+  settings.disabled = true;
+  resume.disabled = true;
+  restart.disabled = true;
+  let activeJob;
+  let checkpoint;
+  try {
+    if (!navigator.locks) throw new Error('Use a current version of Chrome or Edge for saved renders.');
+    await navigator.locks.request(renderLock(jobId), { ifAvailable: true }, async (lock) => {
+      if (!lock) throw new RenderBusyError('This saved render is already open in another tab. Open that tab for its progress, or render a new file here.');
+      try {
+        await work((job) => {
+          activeJob = job;
+          rememberJob(job.id);
+        });
+      } catch (error) {
+        if (activeJob) {
+          const persisted = await loadJob(activeJob.id).catch(() => null);
+          if (persisted && !persisted.output) checkpoint = persisted;
+        }
+        throw error;
+      }
+    });
+  } catch (error) {
+    const stoppedAt = progressArea.dataset.state === 'running' ? status.textContent : '';
+    const message = error.name === 'QuotaExceededError'
+      ? 'Browser storage is full. Free some space, then retry.'
+      : error.message;
+    clearRecovery();
+    shownProgress = 0;
+    progress.value = 0;
+    progressArea.dataset.state = 'stopped';
+    report(message || 'The render could not complete.', checkpoint?.frameCount
+      ? videoProgress(checkpoint.nextFrame, checkpoint.frameCount) : 0);
+    if (checkpoint) {
+      showRecovery(checkpoint);
+    } else if ((error instanceof RenderBusyError && (selected || expected)) ||
+               (selected && error.name === 'QuotaExceededError')) {
+      retrySelectedFile = selected;
+      recoveryJob = expected;
+      recovery.hidden = false;
+      recovery.dataset.single = '';
+      restart.hidden = true;
+      resume.textContent = selected ? 'Retry selected file' : 'Retry saved render';
+    }
+    activity.hidden = !stoppedAt;
+    if (stoppedAt) activity.textContent = 'Stopped during: ' + stoppedAt.replace(/…$/, '');
+  } finally {
+    busy = false;
+    renderController = undefined;
+    stopRender.hidden = true;
+    settings.disabled = false;
+    resume.disabled = false;
+    restart.disabled = false;
+  }
+}
+
+async function startRender(job) {
+  renderController = new AbortController();
+  stopRender.disabled = false;
+  stopRender.hidden = false;
+  shownProgress = 0;
+  progress.value = 0;
+  clearRecovery();
+  activity.hidden = true;
+  progressArea.dataset.state = 'running';
+  hideSubtitles(!download.hidden);
+  clearDownload(download, true);
+  report('Preparing the render…', job.frameCount ? videoProgress(job.nextFrame, job.frameCount) : 0);
+  let retriedCheckpoint = false;
+  while (true) {
+    try {
+      await runJob(job);
+      return;
+    } catch (error) {
+      renderController.signal.throwIfAborted();
+      if (!(error instanceof FrameCaptureError || error instanceof VideoEncodingError || error instanceof RenderTimeout)) throw error;
+      const checkpoint = await loadJob(job.id);
+      if (!checkpoint) throw error;
+      if (error instanceof FrameCaptureError && !checkpoint.useJpeg && job.sourceType !== 'video') {
+        checkpoint.useJpeg = true;
+        report('Frame capture stopped. Retrying in compatibility mode…', shownProgress, true);
+      } else if (error instanceof VideoEncodingError && !checkpoint.nextFrame && !checkpoint.preferSoftware) {
+        checkpoint.preferSoftware = true;
+        delete checkpoint.video;
+        report('Video encoding stopped. Retrying with software encoding…', shownProgress, true);
+      } else if (!retriedCheckpoint && (error instanceof RenderTimeout ||
+          (error instanceof VideoEncodingError && checkpoint.nextFrame))) {
+        retriedCheckpoint = true;
+        report('Render stalled. Retrying from the last checkpoint…', shownProgress, true);
+      } else {
+        throw error;
+      }
+      await saveJob(checkpoint);
+      job = checkpoint;
+    }
+  }
+}
+
+function clearProjectDisplay() {
+  pastedSource.hidden = true;
+  for (const url of downloads) URL.revokeObjectURL(url);
+  downloads.clear();
+  exportList.replaceChildren();
+  exportList.hidden = true;
+  clearDownload(download);
+  hideSubtitles();
+  progressArea.hidden = true;
+  clearRecovery();
+}
+
+sourceInput.addEventListener('change', () => {
+  clearProjectDisplay();
+  sourceInput.required = true;
+  aspectRatio.value = 'auto';
+  void inspectSource(sourceInput.files[0]);
+});
+
+document.querySelector('#paste-html').addEventListener('click', () => {
+  htmlCode.value = '';
+  pasteDialog.showModal();
+});
+document.querySelector('#paste-cancel').addEventListener('click', () => pasteDialog.close());
+document.querySelector('#paste-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const code = htmlCode.value.trim();
+  if (!code) {
+    htmlCode.value = '';
+    htmlCode.reportValidity();
+    return;
+  }
+  clearProjectDisplay();
+  sourceInput.value = '';
+  sourceInput.required = false;
+  aspectRatio.value = 'auto';
+  const title = code.match(/<title\b[^>]*>([^<]*)<\/title\s*>/i)?.[1]?.slice(0, 120);
+  const file = new File([code], (filenameStem(title) || 'Pasted HTML') + '.html', { type: 'text/html' });
+  pastedSource.textContent = 'Pasted HTML: ' + file.name;
+  pastedSource.hidden = false;
+  pasteDialog.close();
+  htmlCode.value = '';
+  void inspectSource(file);
+});
+
+sourceVideo.addEventListener('change', updateSourceSelection);
+
+form.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const { audio, language, resolution, fps, captions } = form.elements;
+  const sourceIndex = sourceVideo.selectedIndex;
+  const selected = detectedVideos[sourceIndex];
+  if (!sourceFile || !selected?.supported) return;
+  if (selected.needsDuration && !durationInput.reportValidity()) return;
+  const job = {
+    id: crypto.randomUUID(), html: sourceFile, voice: audio.files[0],
+    sourceIndex, sourceKey: selected.sourceKey, sourceType: selected.type,
+    variantId: selected.variantId,
+    durationOverride: selected.needsDuration ? durationInput.valueAsNumber : undefined,
+    aspectRatio: aspectRatio.value === 'auto' ? sourceRatio(selected) : aspectRatio.value,
+    aspectMode: aspectRatio.value,
+    language: language.value, resolution: resolution.value, fps: Number(fps.value),
+    captionsEnabled: captions.value === 'on',
+    nextFrame: 0
+  };
+  void withRenderLock(job.id, async (accept) => {
+    await resetJob(job, true);
+    accept(job);
+    const previous = lastStartedJob;
+    lastStartedJob = job.id;
+    if (previous) {
+      void navigator.locks.request(renderLock(previous), { ifAvailable: true }, (lock) =>
+        lock ? removeCompletedJob(previous) : undefined).catch(() => {});
+    }
+    void navigator.storage?.persist?.().catch(() => {});
+    await startRender(job);
+  }, { selected: true });
+});
+
+resume.addEventListener('click', () => {
+  if (retrySelectedFile) {
+    form.requestSubmit();
+    return;
+  }
+  const expected = recoveryJob;
+  if (!expected) return;
+  void withRenderLock(expected.id, async (accept) => {
+    const job = await loadJob(expected.id);
+    if (!job) throw new Error('This saved render is no longer available. Select your HTML to start a new render.');
+    if (job.output) {
+      clearRecovery();
+      return showDownload(job);
+    }
+    accept(job);
+    await startRender(job);
+  }, { expected });
+});
+
+restart.addEventListener('click', () => {
+  const expected = recoveryJob;
+  if (!expected) return;
+  void withRenderLock(expected.id, async (accept) => {
+    const current = await loadJob(expected.id);
+    if (!current) throw new Error('This saved render is no longer available. Select your HTML to start a new render.');
+    const { id, html, voice, language, resolution, fps, captionsEnabled, sourceIndex, sourceKey, sourceType,
+      variantId, aspectRatio, aspectMode, durationOverride } = current;
+    const job = { id, html, voice, language, resolution, fps, captionsEnabled, sourceIndex, sourceKey, sourceType,
+      variantId, aspectRatio, aspectMode, durationOverride, nextFrame: 0 };
+    await resetJob(job);
+    accept(job);
+    await startRender(job);
+  }, { expected });
+});
+
+async function showSavedProject(job) {
+  rememberJob(job.id);
+  form.elements.language.value = job.language;
+  form.elements.resolution.value = job.resolution;
+  form.elements.fps.value = String(job.fps);
+  form.elements.captions.value = job.captionsEnabled === false ? 'off' : 'on';
+  aspectRatio.value = job.aspectMode ?? job.aspectRatio ?? 'auto';
+  sourceInput.required = false;
+  await inspectSource(job.html, job);
+  if (job.output) {
+    showDownload(job);
+  } else {
+    shownProgress = 0;
+    progressArea.dataset.state = 'stopped';
+    report(job.speechPending ? 'Caption matching was interrupted. Retry to continue.' : 'A saved render is available.',
+      job.frameCount ? videoProgress(job.nextFrame, job.frameCount) : 0);
+    showRecovery(job);
+  }
+}
+
+function startNewProject() {
+  if (currentJobId) previousJobId = currentJobId;
+  if (previousJobId) {
+    try { sessionStorage.setItem(previousJobKey, previousJobId); } catch {}
+  }
+  restoreProject.hidden = !previousJobId;
+  lastStartedJob = undefined;
+  rememberJob('new');
+  form.reset();
+  sourceInput.required = true;
+  clearProjectDisplay();
+  void inspectSource();
+  sourceInput.focus();
+}
+
+const newProjectDialog = document.querySelector('#new-project-dialog');
+const skipNewProjectConfirmation = document.querySelector('#skip-new-project-confirmation');
+const newProjectConfirmationKey = 'html-mp4-skip-new-project-confirmation';
+let skipNewProjectAlert = false;
+try { skipNewProjectAlert = localStorage.getItem(newProjectConfirmationKey) === 'true'; } catch {}
+
+document.querySelector('#new-project').addEventListener('click', () => {
+  if (skipNewProjectAlert) return startNewProject();
+  skipNewProjectConfirmation.checked = false;
+  newProjectDialog.showModal();
+});
+
+document.querySelector('#new-project-cancel').addEventListener('click', () => newProjectDialog.close());
+document.querySelector('#new-project-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  if (skipNewProjectConfirmation.checked) {
+    skipNewProjectAlert = true;
+    try { localStorage.setItem(newProjectConfirmationKey, 'true'); } catch {}
+  }
+  newProjectDialog.close();
+  startNewProject();
+});
+
+restoreProject.addEventListener('click', async () => {
+  settings.disabled = true;
+  try {
+    const job = await loadJob(previousJobId);
+    if (!job) throw new Error('The previous saved render is unavailable.');
+    form.reset();
+    clearProjectDisplay();
+    await showSavedProject(job);
+  } catch (error) {
+    progressArea.dataset.state = 'stopped';
+    report(error.message, 0);
+  } finally {
+    settings.disabled = false;
+  }
+});
+
+try {
+  try { previousJobId = sessionStorage.getItem(previousJobKey); } catch {}
+  restoreProject.hidden = !previousJobId;
+  const job = await recoverTabJob();
+  if (job) await showSavedProject(job);
+} catch (error) {
+  progressArea.dataset.state = 'stopped';
+  report('Browser storage is unavailable. ' + (error.message || ''));
+} finally {
+  settings.disabled = false;
+}
