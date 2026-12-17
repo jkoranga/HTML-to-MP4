@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="frame-src about:">
+<link rel="icon" href="./favicon.svg" type="image/svg+xml">
+<title>HTML to MP4 Converter | Video Export Studio</title>
+<meta name="description" content="Convert HTML animations and videos to MP4 in your browser. Set the resolution, aspect ratio, frame rate, and captions.">
+<script>
+  let preferredTheme;
+  try { preferredTheme = localStorage.getItem('html-mp4-theme'); } catch {}
+  const root = document.documentElement;
+  root.dataset.theme = preferredTheme === 'light' ? 'light' : 'dark';
+</script>
+<style>
+  :root {
+    color-scheme: light;
+    font-family: system-ui, sans-serif;
+    background: #f4f6fa;
+    color: #17243a;
+    --border: #d6dfeb;
+    --muted: #52637a;
+    --blue: #1d55b5;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  .site-header { background: #fff; border-bottom: 1px solid var(--border); }
+  .brand, main { width: min(calc(100% - 2rem), 64rem); margin: auto; }
+  .brand { display: flex; align-items: center; gap: 1rem; padding-block: 1.15rem; }
+  .brand-home { display: grid; place-items: center; flex: none; border-radius: .6rem; }
+  .brand img { flex: none; width: 2.75rem; height: 2.75rem; }
+  .brand-copy { flex: 1; min-width: 0; }
+  .site-nav { display: flex; gap: .25rem; align-items: center; }
+  #mobile-menu { display: none; width: 44px; padding: 0; flex: none; border: 1px solid var(--border); }
+  #mobile-menu span { width: 18px; height: 2px; background: currentColor; box-shadow: 0 -6px currentColor, 0 6px currentColor; border-radius: 1px; }
+  .site-nav a { display: grid; place-items: center; min-height: 44px; padding: .5rem .75rem; border-radius: .5rem; color: inherit; font-size: .875rem; text-decoration: none; }
+  .site-nav a[aria-current="page"] { background: var(--blue); color: #fff; font-weight: 650; }
+  #audio-to-srt { max-width: 38rem; margin-inline: auto; }
+  #audio-srt-form fieldset { grid-template-columns: 1fr; }
+  #audio-srt-status { margin: 0; }
+  #audio-srt-stop { width: auto; flex: none; }
+  h1 { margin: 0; font-size: clamp(1.25rem, 4vw, 1.8rem); line-height: 1.2; letter-spacing: -.025em; }
+  #theme-toggle { display: grid; place-items: center; flex: none; width: 44px; height: 44px; padding: 0; font: 1.45rem/1 system-ui, sans-serif; border: 1px solid var(--border); border-radius: 50%; }
+  h2 { margin: 0; font-size: 1.05rem; }
+  .panel-heading { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+  #new-project { width: auto; font-size: .875rem; }
+  .html-upload { display: grid; gap: .4rem; }
+  .upload-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .45rem; align-items: center; }
+  #paste-html { font-size: .875rem; }
+  #html-code { width: 100%; min-height: 10rem; resize: vertical; font: .875rem/1.4 ui-monospace, monospace; color: inherit; background: Canvas; border: 1px solid var(--border); border-radius: .5rem; padding: .65rem; }
+  p, small { color: var(--muted); }
+  header p { margin: .2rem 0 0; font-size: .75rem; line-height: 1.35; }
+  main { padding-block: clamp(1.25rem, 5vw, 3rem); }
+  form, fieldset, .settings, .recovery, .panel { display: grid; gap: 1rem; }
+  fieldset { margin: 0; padding: 0; border: 0; min-width: 0; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); align-items: start; }
+  .panel, .progress { background: #fff; border: 1px solid var(--border); border-radius: .85rem; padding: clamp(1rem, 3vw, 1.5rem); box-shadow: 0 2px 5px #17243a0a; }
+  .settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  label { display: grid; gap: .4rem; align-content: start; font-size: .925rem; font-weight: 650; }
+  label small, label span { font-weight: 400; }
+  input::file-selector-button { border: 0; border-radius: .35rem; background: #e7efff; color: #173f85; padding: .45rem .65rem; margin-right: .65rem; font: inherit; cursor: pointer; }
+  [type="file"] { background: #f6f9ff; border-style: dashed; }
+  :where(input, select, button, a, summary):focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+  .video-list { display: grid; gap: .35rem; }
+  #video-count, #detection { margin: 0; }
+  #exports { display: grid; gap: .5rem; padding: 0; margin: .85rem 0 0; list-style: none; }
+  #exports .download { margin: 0; }
+  input, select, button, .download {
+    min-height: 44px; width: 100%; font: inherit; border-radius: .5rem; padding: .55rem .65rem;
+  }
+  input, select { min-width: 0; color: inherit; background: #fff; border: 1px solid #aebdd0; font-weight: 400; }
+  button, .download { background: var(--blue); color: #fff; font-weight: 750; border: 0; cursor: pointer; }
+  button:disabled { opacity: .55; cursor: wait; }
+  .progress { margin-top: 1rem; }
+  .progress-label { display: flex; justify-content: space-between; gap: .5rem; align-items: center; }
+  #status { margin: 0; overflow-wrap: anywhere; }
+  #percent { font-variant-numeric: tabular-nums; }
+  .progress { --progress-fill: #16804c; }
+  .progress-controls { display: flex; align-items: center; gap: .75rem; margin-top: .65rem; }
+  .progress-controls progress { flex: 1; min-width: 0; margin: 0; }
+  #stop-render { width: auto; flex-shrink: 0; padding: .25rem .55rem; font-size: .875rem; background: #fff1f2; color: #a82637; border: 1px solid #c73a4e; }
+  progress { appearance: none; width: 100%; height: .75rem; margin-top: .65rem; border: 0; border-radius: .35rem; overflow: hidden; background: #e4ebf5; accent-color: var(--progress-fill); }
+  progress::-webkit-progress-bar { background: #e4ebf5; }
+  progress::-webkit-progress-value { background: var(--progress-fill); }
+  progress::-moz-progress-bar { background: var(--progress-fill); }
+  .progress[data-state="stopped"] { --progress-fill: #c73a4e; }
+  .progress[data-state="stopped"] progress { outline: 1px solid var(--progress-fill); }
+  [data-severity="error"], .progress[data-state="stopped"] :is(#status, #percent, #activity) { color: #ab2336; }
+  #detection[data-severity="error"], .progress[data-state="stopped"] .progress-label {
+    background: #fff1f2; border-left: 3px solid #c73a4e; padding: .55rem .65rem; border-radius: .25rem;
+  }
+  #activity { display: block; margin-top: .45rem; font-variant-numeric: tabular-nums; }
+  #saved { display: block; margin-top: .45rem; }
+  #saved-sources { display: block; margin-top: .45rem; overflow-wrap: anywhere; }
+  .recovery { grid-template-columns: 1fr 1fr; margin-top: .9rem; }
+  .recovery[data-single] { grid-template-columns: 1fr; }
+  .secondary { background: #eff4fb; color: #1e3e6d; }
+  #resume { background: #eef9f2; color: #115f37; border: 1px solid #16804c; }
+  #restart { background: #fff1f2; color: #a82637; border: 1px solid #c73a4e; }
+  .download { display: grid; place-items: center; margin-top: .85rem; text-decoration: none; }
+  .download.secondary { border: 1px solid #bccce0; }
+  #subtitle-preview { margin-top: .85rem; }
+  #subtitle-preview summary { cursor: pointer; }
+  dialog { width: min(calc(100% - 2rem), 27rem); padding: 1.25rem; border: 1px solid var(--border); border-radius: .85rem; }
+  dialog::backdrop { background: #090b10aa; }
+  .dialog-actions { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; }
+  #new-project-note { margin: 0; line-height: 1.5; }
+  .dialog-check { display: flex; align-items: center; gap: .5rem; }
+  .dialog-check input { width: 1rem; min-height: 0; height: 1rem; accent-color: var(--blue); }
+  #subtitle-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16rem; overflow: auto; }
+  [hidden] { display: none !important; }
+  button:not(:disabled):hover, .download:hover { filter: brightness(.94); }
+  :root[data-theme="dark"] { color-scheme: dark; background: #090b10; color: #e8eef8; --border: #303a4b; --muted: #aeb9cb; --blue: #275fc2; }
+  :root[data-theme="dark"] :is(.site-header, .panel, .progress) { background: #11151d; }
+  :root[data-theme="dark"] :is(input, select) { background: #0b0f16; border-color: var(--border); }
+  :root[data-theme="dark"] .secondary, :root[data-theme="dark"] input::file-selector-button { background: #202837; color: #e8eef8; }
+  :root[data-theme="dark"] progress, :root[data-theme="dark"] progress::-webkit-progress-bar { background: #334158; }
+  :root[data-theme="dark"] :is(#stop-render, #restart, #detection[data-severity="error"], .progress[data-state="stopped"] .progress-label) { background: #3e202b; color: #ffb4bf; }
+  :root[data-theme="dark"] :is([data-severity="error"], .progress[data-state="stopped"] :is(#status, #percent, #activity)) { color: #ffb4bf; }
+  :root[data-theme="dark"] #resume { background: #193b2d; color: #b4f4cb; }
+  @media (max-width: 480px) { .brand { gap: .75rem; padding-block: .85rem; } }
+  @media (max-width: 680px) { fieldset { grid-template-columns: 1fr; } }
+  @media (max-width: 680px) {
+    .brand { position: relative; }
+    #mobile-menu { display: grid; place-items: center; }
+    .site-nav { display: none; position: absolute; top: calc(100% + .25rem); right: 0; z-index: 5; grid-template-columns: 1fr; padding: .4rem; min-width: 11rem; border: 1px solid var(--border); border-radius: .65rem; background: Canvas; }
+    #mobile-menu[aria-expanded="true"] + .site-nav { display: grid; }
+  }
+  @media (max-width: 360px) { .settings { grid-template-columns: 1fr; } }
+</style>
+<header class="site-header" id="home">
+  <div class="brand">
+    <a class="brand-home" href="#home" aria-label="Home"><img src="./favicon.svg" alt="" width="48" height="48"></a>
+    <div class="brand-copy">
+      <h1>HTML to MP4</h1>
+      <p>Convert HTML to video.</p>
+    </div>
+    <button type="button" id="theme-toggle" class="secondary" aria-label="Switch to light theme" title="Switch to light theme"><span aria-hidden="true">☀</span></button>
+    <button type="button" id="mobile-menu" class="secondary" aria-label="Menu" aria-expanded="false" aria-controls="site-navigation"><span aria-hidden="true"></span></button>
+    <nav class="site-nav" id="site-navigation" aria-label="Main navigation">
+      <a href="#home" aria-current="page">Home</a>
+      <a href="#audio-to-srt">Audio to SRT File</a>
+    </nav>
+  </div>
+</header>
+<main>
+  <section id="converter-view" class="card" aria-label="Video converter">
+    <form id="converter">
+      <fieldset id="settings" disabled>
+        <section class="panel" aria-labelledby="source-title">
+          <div class="panel-heading">
+            <h2 id="source-title">Source files</h2>
+            <button type="button" id="new-project" class="secondary">New project</button>
+          </div>
+          <button type="button" id="restore-project" class="secondary" hidden>Open previous saved render</button>
+          <div class="html-upload">
+            <label for="studio-html">Studio HTML</label>
+            <div class="upload-actions">
+              <input id="studio-html" name="html" type="file" accept=".html,.htm" required>
+              <button type="button" id="paste-html" class="secondary">Paste HTML</button>
+            </div>
+            <small id="pasted-source" role="status" hidden></small>
+          </div>
+          <p id="detection" role="status" hidden></p>
+          <div class="video-list" id="video-list" hidden>
+            <label>Video to export <span id="video-count" role="status"></span><select name="sourceVideo"></select></label>
+          </div>
+          <label>Voice-over <small>Optional. Add narration to generate timed captions and an SRT.</small><input name="audio" type="file" accept="audio/*,.m4a,.mp3,.wav"></label>
+        </section>
+        <section class="panel" aria-labelledby="output-title">
+          <h2 id="output-title">Export settings</h2>
+          <div class="settings">
+            <label>Speech model<select name="language">
+              <option value="english">English</option><option value="hindi">Hindi</option>
+            </select></label>
+            <label>Resolution<select name="resolution">
+              <option value="480">480p</option><option value="720">720p HD</option>
+              <option value="1080" selected>1080p Full HD</option>
+            </select></label>
+            <label>Frame rate<select name="fps">
+              <option value="30" selected>30 FPS</option><option value="60">60 FPS</option>
+            </select></label>
+            <label>Captions<select name="captions">
+              <option value="on" selected>On</option><option value="off">Off</option>
+            </select></label>
+            <label>Aspect ratio<select name="aspectRatio">
+              <option value="auto" id="auto-ratio" selected>Auto</option>
+              <option value="16:9">16:9 Landscape</option><option value="9:16">9:16 Portrait</option>
+            </select></label>
+          </div>
+          <label id="duration-setting" hidden>Duration in seconds
+            <small>This animation has no declared duration.</small>
+            <input name="durationSeconds" type="number" min="0.1" max="600" step="any" placeholder="Enter a duration">
+          </label>
+          <button type="submit" hidden>Render MP4</button>
+        </section>
+      </fieldset>
+    </form>
+    <ul id="exports" aria-label="Previous downloads" hidden></ul>
+    <section class="progress" id="progress-area" aria-label="Render progress" hidden>
+      <div class="progress-label">
+        <p id="status" role="status"></p>
+        <span id="percent" aria-hidden="true">0%</span>
+      </div>
+      <div class="progress-controls">
+        <progress id="progress" max="100" value="0" aria-label="Overall render progress"></progress>
+        <button type="button" id="stop-render" hidden>Stop</button>
+      </div>
+      <small id="activity" hidden></small>
+      <small id="saved"></small>
+      <small id="saved-sources" hidden></small>
+      <div class="recovery" id="recovery" hidden>
+        <button type="button" id="resume">Resume render</button>
+        <button type="button" class="secondary" id="restart">Start over</button>
+      </div>
+      <a class="download" id="download" download="documentary.mp4" hidden>Download MP4</a>
+      <a class="download secondary" id="subtitle-download" download="documentary.srt" hidden>Download SRT</a>
+      <details id="subtitle-preview" hidden>
+        <summary>Preview captions</summary>
+        <small id="subtitle-timing"></small>
+        <pre id="subtitle-text"></pre>
+      </details>
+      <small id="subtitle-error" data-severity="error" role="status" hidden></small>
+    </section>
+  </section>
+  <section id="audio-to-srt" class="panel" aria-labelledby="audio-srt-title" hidden>
+    <h2 id="audio-srt-title">Audio to SRT File</h2>
+    <form id="audio-srt-form">
+      <fieldset>
+        <label>Audio file<input name="audio" type="file" accept="audio/*,.mp3,.wav,.m4a" required></label>
+        <label>Speech language<select name="language">
+          <option value="english">English</option><option value="hindi">Hindi</option>
+        </select></label>
+        <button type="submit">Convert to SRT</button>
+      </fieldset>
+    </form>
+    <section id="audio-srt-progress" class="progress" aria-label="Conversion progress" hidden>
+      <div class="progress-label">
+        <p id="audio-srt-status" role="status"></p>
+        <span id="audio-srt-percent" aria-hidden="true"></span>
+      </div>
+      <div class="progress-controls">
+        <progress id="audio-srt-bar" max="100" aria-label="Audio conversion progress"></progress>
+        <button type="button" id="audio-srt-stop" class="secondary" hidden>Stop</button>
+      </div>
+      <small id="audio-srt-activity"></small>
+      <div class="recovery" id="audio-srt-recovery" hidden>
+        <button type="button" id="audio-srt-resume">Resume</button>
+        <button type="button" id="audio-srt-restart" class="secondary">Start over</button>
+      </div>
+      <a id="audio-srt-download" class="download" download="transcript.srt" hidden>Download SRT</a>
+    </section>
+  </section>
+</main>
+<dialog id="rename-dialog" aria-labelledby="rename-title">
+  <form id="rename-form">
+    <h2 id="rename-title">Save download</h2>
+    <label>Filename<input id="download-name" type="text" required autocomplete="off" autofocus></label>
+    <div class="dialog-actions">
+      <button type="button" class="secondary" id="rename-cancel">Cancel</button>
+      <button type="submit">Download</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="new-project-dialog" aria-labelledby="new-project-title" aria-describedby="new-project-note">
+  <form id="new-project-form">
+    <h2 id="new-project-title">Start a new project?</h2>
+    <p id="new-project-note">This clears the current uploads, settings, and download links. You can still reopen your last saved render. Download any other exports you want to keep before continuing.</p>
+    <label class="dialog-check"><input type="checkbox" id="skip-new-project-confirmation"> Don’t ask again</label>
+    <div class="dialog-actions">
+      <button type="button" class="secondary" id="new-project-cancel" autofocus>Cancel</button>
+      <button type="submit">Start new project</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="paste-dialog" aria-labelledby="paste-title">
+  <form id="paste-form">
+    <h2 id="paste-title">Paste HTML</h2>
+    <label>HTML code<textarea id="html-code" required autofocus spellcheck="false"></textarea></label>
+    <div class="dialog-actions">
+      <button type="button" id="paste-cancel" class="secondary">Cancel</button>
+      <button type="submit">Use HTML</button>
+    </div>
+  </form>
+</dialog>
+<script type="module" src="./export.mjs"></script>
+<script type="module" src="./audio-srt.mjs"></script>
+<script>
+  const themeToggle = document.getElementById('theme-toggle');
+  function applyTheme(theme) {
+    root.dataset.theme = theme;
+    const nextTheme = theme === 'dark' ? 'light' : 'dark';
+    const label = 'Switch to ' + nextTheme + ' theme';
+    themeToggle.setAttribute('aria-label', label);
+    themeToggle.title = label;
+    themeToggle.firstElementChild.textContent = theme === 'dark' ? '☀' : '☾';
+  }
+  applyTheme(root.dataset.theme);
+  themeToggle.addEventListener('click', () => {
+    preferredTheme = root.dataset.theme === 'dark' ? 'light' : 'dark';
+    applyTheme(preferredTheme);
+    try { localStorage.setItem('html-mp4-theme', preferredTheme); } catch {}
+  });
+</script>
+</html>
