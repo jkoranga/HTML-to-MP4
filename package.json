@@ -1,0 +1,10 @@
+{
+  "name": "html-to-mp4",
+  "private": true,
+  "scripts": {
+    "build": "node -e \"require('node:fs').copyFileSync('node_modules/mp4-muxer/build/mp4-muxer.mjs', 'web/mp4-muxer.mjs')\""
+  },
+  "dependencies": {
+    "mp4-muxer": "5.2.2"
+  }
+}
