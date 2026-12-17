@@ -1,0 +1,5 @@
+{
+  "framework": null,
+  "outputDirectory": "web",
+  "buildCommand": "npm run build"
+}
