@@ -29,9 +29,10 @@ function setMenu(open) {
 function updateView() {
   const isAudio = location.hash === '#audio-to-srt';
   audioView.hidden = !isAudio;
-  homeView.hidden = isAudio;
+  const section = location.hash.split('?')[0];
+  homeView.hidden = isAudio || ['#preview','#connect'].includes(section) || section.startsWith('#project=');
   for (const link of nav.querySelectorAll('a')) {
-    if ((link.hash === '#audio-to-srt') === isAudio) link.setAttribute('aria-current', 'page');
+    if (link.hash === (section || '#home')) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
   setMenu(false);

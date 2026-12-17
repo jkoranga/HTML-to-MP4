@@ -48,3 +48,13 @@ This starts an MCP client and requests a 480p render. Set CHROME_PATH for Chromi
 ```sh
 ffmpeg -i input.mp4 -c:v copy -c:a aac -b:a 160k -movflags +faststart compatible.mp4
 ```
+
+## Hosted MCP for ChatGPT and Codex
+
+[Connect MCP](https://html-to-mp4-pi.vercel.app/#connect) • [Video preview](https://html-to-mp4-pi.vercel.app/#preview)
+
+Use https://html-to-mp4-pi.vercel.app/api/mcp with Streamable HTTP, no authentication. In ChatGPT web, use Settings → Apps → Advanced settings → Developer mode if your account allows it, then create an app with the endpoint. In Codex run:
+
+    codex mcp add html-to-mp4-web --url https://html-to-mp4-pi.vercel.app/api/mcp
+
+The hosted tools are stateless. open_video_player opens local file selection or previews a public HTTPS MP4/WebM. prepare_video takes small standalone HTML and returns a preview or converter link. Links encode the source in a compressed fragment (24,000 character payload limit). Never include credentials or confidential content. The service receives the tool input and does not store projects. The viewer reviews and accepts a link before loading scripts or media. Rendering and audio selection stay in the browser. Use the local adapter for unattended rendering.
