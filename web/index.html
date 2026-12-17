@@ -126,6 +126,7 @@
     #mobile-menu[aria-expanded="true"] + .site-nav { display: grid; }
   }
   @media (max-width: 360px) { .settings { grid-template-columns: 1fr; } }
+  #screen{background:#070d18;border-radius:14px;overflow:hidden;display:grid;place-items:center;min-height:240px;color:white} #screen video,#screen iframe{width:100%;height:min(60vh,680px);border:0;object-fit:contain} #empty{text-align:center} #empty strong{font-size:3rem;color:#75dafa} #empty p{color:#c2d1e2} #connect code,#source-review{white-space:pre-wrap;overflow-wrap:anywhere;padding:1rem;border:1px solid var(--border);border-radius:10px;max-height:250px;overflow:auto} #connect h3,#connect p{margin:0} #last-render{width:auto} #preview,#connect,#incoming{max-width:48rem;margin:auto;grid-template-columns:minmax(0,1fr)} .brand{flex-wrap:wrap}
 </style>
 <header class="site-header" id="home">
   <div class="brand">
@@ -139,10 +140,36 @@
     <nav class="site-nav" id="site-navigation" aria-label="Main navigation">
       <a href="#home" aria-current="page">Home</a>
       <a href="#audio-to-srt">Audio to SRT File</a>
+      <a href="#preview">Video preview</a><a href="#connect">Connect MCP</a>
     </nav>
   </div>
 </header>
 <main>
+  <section id="preview" class="panel" hidden>
+    <div class="panel-heading"><h2>Video preview</h2><button id="last-render" class="secondary" hidden>Play latest render</button></div>
+    <div id="screen">
+      <div id="empty"><strong>▷</strong><p>Choose a video or HTML animation</p></div>
+      <video id="movie" controls playsinline preload="metadata" hidden></video>
+      <iframe id="stage" title="Animation preview" sandbox="allow-scripts" referrerpolicy="no-referrer" hidden></iframe>
+    </div>
+    <small id="media-status" role="status">Files play locally in your browser.</small>
+    <label>Open a file<input type="file" id="preview-file" accept="video/*,.html,.htm"></label>
+    <button id="to-export" hidden>Use HTML in converter</button>
+  </section>
+  <section id="connect" class="panel" hidden>
+    <h2>Connect ChatGPT or Codex</h2>
+    <label>Streamable HTTP endpoint<input readonly id="endpoint" value="https://html-to-mp4-pi.vercel.app/api/mcp"></label>
+    <button id="copy-endpoint">Copy MCP URL</button>
+    <h3>ChatGPT</h3>
+    <p>On the web, open Settings → Apps. If available, enable Developer mode under Advanced settings. Create an app using the URL above and choose No authentication. Enable it in a chat.</p>
+    <h3>Codex CLI</h3><code>codex mcp add html-to-mp4-web --url https://html-to-mp4-pi.vercel.app/api/mcp</code>
+    <p>Ask for a video preview or a Studio HTML export link. Open the link, review the project and render in your browser. Use only non-sensitive content. Links contain the project. For large files or narration, select files locally.</p>
+  </section>
+  <section id="incoming" class="panel" hidden>
+    <h2>Shared project</h2><p id="shared-note">Only open content you trust. HTML projects run scripts inside a sandbox.</p>
+    <details><summary>Inspect source</summary><pre id="source-review"></pre></details>
+    <button id="accept-project" disabled>Open project</button><a href="#home">Cancel</a>
+  </section>
   <section id="converter-view" class="card" aria-label="Video converter">
     <form id="converter">
       <fieldset id="settings" disabled>
@@ -213,6 +240,7 @@
         <button type="button" class="secondary" id="restart">Start over</button>
       </div>
       <a class="download" id="download" download="documentary.mp4" hidden>Download MP4</a>
+      <a class="download secondary" id="watch" href="#preview" hidden>Preview MP4</a>
       <a class="download secondary" id="subtitle-download" download="documentary.srt" hidden>Download SRT</a>
       <details id="subtitle-preview" hidden>
         <summary>Preview captions</summary>
@@ -284,6 +312,7 @@
 </dialog>
 <script type="module" src="./export.mjs"></script>
 <script type="module" src="./audio-srt.mjs"></script>
+<script type="module" src="./preview.mjs"></script>
 <script>
   const themeToggle = document.getElementById('theme-toggle');
   function applyTheme(theme) {
