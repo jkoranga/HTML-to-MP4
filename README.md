@@ -67,14 +67,44 @@ Open [YouTube upload](https://html-to-mp4-pi.vercel.app/#youtube). It accepts fi
 
 1. In Google Cloud, enable YouTube Data API v3. Configure the consent screen and add the account as a test user if the OAuth app is in Testing.
 2. Create an OAuth client of type Web application. Add `https://html-to-mp4-pi.vercel.app` to its authorized JavaScript origins. For local testing, also add the exact localhost origin and port.
-3. Paste only the public client ID into Google OAuth setup on the upload page. Choose Connect YouTube, consent to upload and channel-read access, and check the channel name. Keep the client secret in Google Cloud. This browser flow does not use it.
+3. The production site supplies the public client ID. For a custom origin, paste only the public client ID into Google OAuth setup on the upload page. Choose Connect YouTube, consent to upload and channel-read access, and check the channel name. Keep the client secret in Google Cloud. This browser flow does not use it.
 4. Select the audience and upload destination. Private is the initial default. Local draft saves metadata to this browser. Unlisted and Public use the corresponding YouTube API visibility. YouTube Studio drafts are not exposed by the upload API.
 5. Select an MP4 or use the latest render and confirm upload. To automate one upload, arm it from the YouTube page and then render from Home in the same tab. The stored metadata and channel are shown before arming. A reload clears the armed upload. Keep the tab open.
 
-OAuth tokens are held in browser memory and expire. The browser sends the video directly to Google using a resumable upload URL. Video, OAuth token and upload session URL never go through Vercel or the hosted MCP. The current uploader sends the video in one PUT, so an interrupted transfer may require a retry. Check YouTube Studio before retrying an ambiguous failure.
+For a temporary connection, OAuth tokens are held in browser memory and expire. The browser sends the video directly to Google using a resumable upload URL. Video, OAuth token and upload session URL never go through Vercel or the hosted MCP. The current uploader sends the video in one PUT, so an interrupted transfer may require a retry. Check YouTube Studio before retrying an ambiguous failure.
 
 YouTube may restrict videos from unaudited API projects to Private, including requests for Public or Unlisted. This can require a YouTube API compliance audit, separate from OAuth consent verification. The app displays the visibility returned by YouTube.
 
 ### MCP handoff
 
 The existing Streamable HTTP endpoint exposes `prepare_youtube_upload`. Request a recommended title first, up to two alternates, a description, hashtags and tags. It returns a browser link that fills metadata. Use public-safe text because the link contains it. Sign-in, file selection and upload approval remain on the upload page. Refresh or reconnect the MCP client if its cached tool list predates the update.
+
+## Persistent private uploads
+
+The saved-channel path on [YouTube upload](https://html-to-mp4-pi.vercel.app/#youtube) uses the Vercel function at `/api/youtube`. The earlier temporary connection still works separately. Only the temporary flow supports public or unlisted visibility. The server accepts **private** uploads only. A private video is visible in Studio and can be edited there. It is not a native Studio draft.
+
+### Production setup
+
+1. Enable YouTube Data API v3 for the existing Google web client. In [Google Auth Platform](https://console.cloud.google.com/auth/clients) add the exact authorized redirect URI `https://html-to-mp4-pi.vercel.app/api/youtube`. Keep the existing JavaScript origin. During Testing add the account that controls the intended channel as a test user.
+2. Connect a private Vercel Blob store to Production with `BLOB_READ_WRITE_TOKEN`. Generate a random 32-byte hex `YOUTUBE_ENCRYPTION_KEY` once and keep it Sensitive in Production. Changing the key invalidates every connection and requires a plan to remove old encrypted records.
+3. Store the matching Google web client secret in `YOUTUBE_CLIENT_SECRET` as a Sensitive Production variable and redeploy. Never put credentials in the public web folder, MCP arguments, metadata, screenshots, or chat. This implementation is pinned to the production hostname and client ID.
+4. Before selecting a file, choose **Connect for private uploads**. Sign in to the Google account controlling the intended channel, select the correct channel in Google, and grant both upload and read permissions. Confirm the displayed name, logo and channel ID. Reconnecting the same channel replaces its prior connection and invalidates older keys. Save any render before leaving for Google.
+5. Choose a file or use the latest render. Check title, description, hashtags, tags and audience. Confirm the private upload or arm the next render once. Keep the tab open for browser transfers. A successful transfer returns a Studio link. Check Studio before retrying a lost response.
+
+Google's External Testing mode typically expires refresh tokens for these scopes after seven days. For longer-lived use, switch the consent app to Production and complete Google verification where required. Google can still expire or revoke grants. Authorize again if prompted.
+
+### Automating local renders
+
+In the saved-channel panel, **Copy automation key** is optional. Store the key as `YOUTUBE_UPLOAD_KEY` in the trusted local MCP process's secret environment. In Codex, allow that environment variable through with `env_vars = ["YOUTUBE_UPLOAD_KEY"]` in the existing local MCP server table. Restart that server and refresh tools. No worker key is needed for ordinary browser uploads.
+
+1. Call `saved_youtube_channel` to see the target. Review the channel and settings with the owner before upload.
+2. Render with `render_video` or place a finished MP4 inside the configured media directory.
+3. Call `upload_private_video` with the relative MP4 filename in `file`, the verified `channelId`, `title`, `description`, arrays `tags` and `hashtags`, and explicit `audience` of `general` or `kids`. Do not retry automatically on uncertainty. The public hosted MCP only prepares metadata and cannot use a saved connection.
+
+The backend uses OAuth authorization code flow with PKCE and cookie-bound state. A private Blob holds one AES-256-GCM encrypted refresh credential and channel profile per connected channel. Browser sessions are Secure, HttpOnly cookies. Browser sessions and worker keys last up to 90 days. Disconnect to revoke Google access and delete the record. A worker key can read the bound channel and start private uploads, so treat it as a secret. Keys cannot create other keys or disconnect channels.
+
+For each upload, the server renews access and checks the channel ID against Google. Vercel relays 2 MiB chunks to a YouTube resumable session without storing the video in Blob. Transfers expire after 55 minutes and require a running client. This path uses Vercel bandwidth, function calls and private storage reads. A server acceptance result verifies channel and visibility, not completion of YouTube processing.
+
+### Test before release
+
+Run `npm ci`, `npm ci --prefix mcp`, `npm run build`, `node test/youtube.test.mjs` and `node test/mcp-tools.mjs` on Node 22 or later. For the offline UI check, run `node test/saved-ui.mjs` with Chromium installed and optionally pass a local MP4 path. All test network requests are mocked.

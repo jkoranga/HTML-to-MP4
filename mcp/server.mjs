@@ -5,8 +5,14 @@ import { z } from 'zod';
 import { realpath, copyFile, constants, stat } from 'node:fs/promises';
 import { resolve, relative, isAbsolute, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { openAsBlob } from 'node:fs';
+import { uploadPrivate,serverRequest } from '../web/private-upload.mjs';
+import { videoMetadata } from '../web/youtube-data.mjs';
 import { randomUUID } from 'node:crypto';
 
+const workerKey=process.env.YOUTUBE_UPLOAD_KEY;
+// Do not pass the worker key to the rendering browser.
+delete process.env.YOUTUBE_UPLOAD_KEY;
 const root = await realpath(process.argv[2] || process.cwd());
 const web = fileURLToPath(new URL('../web/', import.meta.url));
 const server = new McpServer({ name: 'html-to-mp4', version: '1.0.0' });
@@ -66,4 +72,27 @@ server.registerTool('render_video',{
   description:'Render one trusted, standalone Studio HTML animation and optional local narration into a new MP4 in the configured media directory. Supply relative paths. Captions must be drawn in Canvas.',
   inputSchema:{html:z.string(),audio:z.string().optional(),resolution:z.enum(['480','720','1080']).default('1080'),fps:z.enum(['30','60']).default('30'),aspectRatio:z.enum(['auto','9:16','16:9']).default('9:16')}
 },render);
+if(workerKey){
+  const reply=data=>({content:[{type:'text',text:JSON.stringify(data)}]});
+  server.registerTool('saved_youtube_channel',{
+    description:'Show the YouTube channel authorized for private uploads.',
+    annotations:{readOnlyHint:true,openWorldHint:true},inputSchema:{}
+  },async()=>{
+    const {channel}=await serverRequest(null,workerKey);
+    if(!channel)throw Error('Saved channel unavailable.');
+    return reply(channel);
+  });
+  server.registerTool('upload_private_video',{
+    description:'After explicit user approval of the channel, video, title, description, tags and audience, upload a local MP4 as private. Use saved_youtube_channel first. Never retry an uncertain result without checking Studio.',
+    annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:true},
+    inputSchema:{file:z.string(),channelId:z.string().min(1),title:z.string().min(1).max(100),
+      description:z.string().max(5000),tags:z.array(z.string()),hashtags:z.array(z.string()),
+      audience:z.enum(['kids','general'])}
+  },async({file,channelId,tags,hashtags,...fields})=>{
+    const metadata=videoMetadata({...fields,mode:'private',tags:tags.join(','),hashtags:hashtags.join(' ')});
+    const blob=await openAsBlob(await input(file,/\.mp4$/i),{type:'video/mp4'});
+    const result=await uploadPrivate({blob,metadata,channelId,key:workerKey});
+    return reply({...result,channelId,studio:'https://studio.youtube.com/video/'+encodeURIComponent(result.id)+'/edit'});
+  });
+}
 await server.connect(new StdioServerTransport());

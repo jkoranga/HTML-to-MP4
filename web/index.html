@@ -132,6 +132,10 @@
   #youtube form{gap:1rem} #youtube p{margin:0} #youtube textarea{min-height:6rem;width:100%;resize:vertical}
   #youtube .upload-buttons{display:flex;gap:.5rem;flex-wrap:wrap} #youtube .upload-buttons button{width:auto}
   #youtube-output{overflow-wrap:anywhere} #youtube summary{cursor:pointer}
+  #yt-persistent{display:grid;gap:.7rem;border:1px solid var(--border);padding:1rem;border-radius:.8rem;overflow-wrap:anywhere;min-width:0}
+  #yt-persistent h3{margin:0;font-size:1rem}
+  #yt-persistent p,#yt-persistent small{line-height:1.5}
+  #yt-persistent summary{font-weight:600}
   #yt-channels h3{margin:0 0 .75rem}
   #yt-channel-list{display:grid;gap:.6rem}
   #yt-channel-list .yt-channel{width:100%;display:flex;align-items:center;gap:.8rem;text-align:left;background:Canvas;color:CanvasText;border:1px solid var(--border);border-radius:.75rem;padding:.65rem .8rem}
@@ -185,6 +189,20 @@
   </section>
   <section id="youtube" class="panel" aria-labelledby="youtube-title" hidden>
     <h2 id="youtube-title">YouTube upload</h2>
+    <section id="yt-persistent" hidden>
+      <h3>Private upload automation</h3>
+      <p id="yt-server-state" role="status"></p>
+      <div class="upload-buttons">
+        <button type="button" id="yt-save-channel" hidden>Connect for private uploads</button>
+        <button type="button" id="yt-key" class="secondary" hidden>Copy automation key</button>
+        <button type="button" id="yt-forget" class="secondary" hidden>Disconnect saved channel</button>
+      </div>
+      <small id="yt-key-note" hidden>For a trusted local worker only. Store the key as YOUTUBE_UPLOAD_KEY. It can upload private videos for up to 90 days. Keep it out of chat and project files.</small>
+      <details id="yt-owner" hidden>
+        <summary>Finish server setup</summary>
+        <p>Add <code>https://html-to-mp4-pi.vercel.app/api/youtube</code> as an authorized redirect URI in the existing Google web client. In Vercel, save its secret as <code>YOUTUBE_CLIENT_SECRET</code> in Production, mark it Sensitive and redeploy. Keep secrets out of this form.</p>
+      </details>
+    </section>
     <details id="yt-setup">
       <summary>Google OAuth setup</summary>
       <p>Create a Google Cloud Web application OAuth client with the YouTube Data API v3 enabled. Add this site as an authorized JavaScript origin. Enter the public client ID here.</p>

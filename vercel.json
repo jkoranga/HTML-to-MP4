@@ -1,5 +1,10 @@
 {
   "framework": null,
   "outputDirectory": "web",
-  "buildCommand": "npm run build"
+  "buildCommand": "npm run build",
+  "functions": { "api/youtube.mjs": { "maxDuration": 60 } },
+  "headers": [{
+    "source": "/(.*)",
+    "headers": [{ "key": "X-Frame-Options", "value": "DENY" }]
+  }]
 }

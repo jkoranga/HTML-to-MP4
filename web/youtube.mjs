@@ -1,3 +1,4 @@
+import {serverRequest,uploadPrivate} from './private-upload.mjs';
 import {getChannel,parseMetadata,uploadVideo,videoMetadata} from './youtube-data.mjs';
 
 const $ = id => document.getElementById(id);
@@ -23,6 +24,11 @@ function save(){
   try{localStorage.setItem(draftKey,JSON.stringify(values()))}catch{}
 }
 function modeChanged(){
+  for(const option of $('yt-mode').options){
+    if(['public','unlisted'].includes(option.value))option.disabled=!!credentials?.saved;
+  }
+  if(credentials?.saved&&!['private','draft'].includes(value('mode')))$('yt-mode').value='private';
+  for(const id of ['yt-forget','yt-connect','yt-save-channel','yt-disconnect'])$(id).disabled=busy;
   $('yt-submit').textContent={draft:'Save draft',private:'Upload as private',unlisted:'Upload as unlisted',public:'Publish on YouTube'}[value('mode')];
   $('yt-arm').disabled=busy||value('mode')==='draft';
 }
@@ -62,8 +68,8 @@ function showChannelList(){
   list.replaceChildren();
   $('yt-channels').hidden=accounts.size===0;
   $('yt-connect').textContent=accounts.size?'Connect another channel':'Connect YouTube';
-  $('yt-disconnect').hidden=accounts.size===0;
-  $('yt-disconnect').textContent=accounts.size>1?'Disconnect all':'Disconnect';
+  $('yt-disconnect').hidden=!Array.from(accounts.values()).some(a=>!a.saved);
+  $('yt-disconnect').textContent=savedAccount?'Disconnect temporary channels':accounts.size>1?'Disconnect all':'Disconnect';
   for(const [id,account] of accounts){
     const card=document.createElement('button');
     card.type='button';
@@ -84,12 +90,14 @@ function showChannelList(){
     }
     const name=document.createElement('span');
     name.className='yt-channel-name';
-    name.textContent=account.channel.title;
+    name.textContent=account.channel.title+(account.saved?' · Saved':'');
     const action=document.createElement('span');
     action.className='yt-channel-action';
     action.textContent=isActive?'Upload target':'Select';
     card.append(avatar,name,action);
+    card.disabled=busy;
     card.onclick=()=>{
+      if(busy)return;
       if(account.expires<=Date.now()){showAccount();say('Reconnect this channel to renew access.');return}
       if(isActive)return;
       credentials=account;
@@ -101,11 +109,12 @@ function showChannelList(){
   }
   if(accounts.size){
     const nextExpiry=Math.min(...Array.from(accounts.values(),account=>account.expires));
-    expiryTimer=setTimeout(showAccount,Math.max(1,nextExpiry-Date.now()));
+    if(Number.isFinite(nextExpiry))expiryTimer=setTimeout(showAccount,Math.max(1,nextExpiry-Date.now()));
   }
 }
 
 function showAccount(){
+  modeChanged();
   showChannelList();
   $('yt-account').textContent=credentials
     ? 'Connected to '+credentials.channel.title
@@ -145,6 +154,7 @@ $('yt-connect').onclick=async()=>{
             throw Error('Grant both channel-read and video-upload permissions to continue.');
           const channel=await getChannel(response.access_token);
           if(attempt!==oauthRequest)return;
+          if(savedAccount?.channel.id===channel.id)throw Error('This channel is already saved for private uploads.');
           credentials={token:response.access_token,expires:Date.now()+Number(response.expires_in)*1000-15000,channel};
           accounts.set(channel.id,credentials);
           showAccount();say('Review your video details before uploading.');
@@ -156,12 +166,13 @@ $('yt-connect').onclick=async()=>{
 };
 $('yt-disconnect').onclick=()=>{
   oauthRequest+=1;
-  const tokens=Array.from(accounts.values(),account=>account.token);
+  const tokens=Array.from(accounts.values(),account=>account.token).filter(Boolean);
   accounts.clear();
-  credentials=null;armed=null;
+  credentials=savedAccount;armed=null;
+  if(savedAccount)accounts.set(savedAccount.channel.id,savedAccount);
   showAccount();updateArmed();
   for(const token of tokens)google.accounts.oauth2.revoke(token,()=>{});
-  say('Disconnected.');
+  say(savedAccount?'Temporary channels disconnected.':'Disconnected.');
 };
 function select(file,name){
   if(!file||!file.size)throw Error('Choose a non-empty MP4.');
@@ -215,7 +226,10 @@ async function send(source,metadata,account){
   progress.hidden=false;progress.value=0;
   say('Uploading '+source.name+' to '+account.channel.title+' as '+metadata.status.privacyStatus+'…');
   try {
-    const result=await uploadVideo({token:account.token,blob:source.blob,metadata,onProgress:percent=>{progress.value=percent}});
+    const options={blob:source.blob,metadata,onProgress:percent=>{progress.value=percent}};
+    const result=account.saved
+      ? await uploadPrivate({...options,channelId:account.channel.id})
+      : await uploadVideo({...options,token:account.token});
     progress.value=100;
     const confirmed=result.status?.privacyStatus;
     say('YouTube accepted the upload. '+(confirmed?'Reported visibility: '+confirmed+'.':'Check visibility in Studio.')+' Processing can take a few minutes.');
@@ -238,7 +252,7 @@ $('yt-arm').onclick=()=>{
   try{
     const account=active(),metadata=videoMetadata(values());
     if(!window.confirm('Automatically upload the next completed render to '+account.channel.title+' as '+metadata.status.privacyStatus+'?'))return;
-    armed={metadata,channelId:account.channel.id};updateArmed();
+    armed={metadata,channelId:account.channel.id,account};updateArmed();
     say('Armed for the next completed render in this tab. Keep the tab open.');
   }catch(error){say(error.message)}
 };
@@ -249,15 +263,72 @@ window.addEventListener('mp4-rendered',event=>{
   try{
     select(event.detail.blob,event.detail.name);
     const account=active();
-    if(account.channel.id!==job.channelId)throw Error('The connected channel changed. Review the video before uploading.');
+    if(account!==job.account||account.channel.id!==job.channelId)throw Error('The connected channel changed. Review the video before uploading.');
     if(busy)throw Error('Another upload is active. Upload this video after it completes.');
     void send(selected,job.metadata,account);
   }catch(error){say(error.message)}
 });
+let savedAccount,checked=false;
+function serverPanel(channel,ready=true){
+  $('yt-persistent').hidden=false;
+  $('yt-owner').hidden=ready;
+  $('yt-save-channel').hidden=!ready;
+  $('yt-save-channel').textContent=channel?'Renew Google access':'Connect for private uploads';
+  for(const id of ['yt-forget','yt-key','yt-key-note'])$(id).hidden=!channel;
+  $('yt-server-state').textContent=channel
+    ? channel.title+' · '+channel.id+' · Private only. Disconnecting revokes saved access and worker keys.'
+    : ready?'Save one channel for future private uploads. The server encrypts Google access and renews it automatically. For a temporary connection, use the button below.'
+    :'Server setup is incomplete. Temporary YouTube connections are still available below.';
+}
+async function restoreChannel(){
+  const result=new URLSearchParams(location.hash.split('?')[1]).get('connection');
+  if(result)history.replaceState(null,'','#youtube');
+  try{
+    const {ready,channel}=await serverRequest();
+    serverPanel(channel,ready);
+    if(channel){
+      savedAccount={channel,saved:true,expires:Infinity};
+      accounts.set(channel.id,savedAccount);
+      if(!credentials){credentials=savedAccount;$('yt-mode').value='private'}
+      showAccount();
+    }
+    const notes={failed:'Could not save Google access. Check your OAuth settings and retry.',
+      canceled:'Google consent canceled.',permissions:'Choose one channel and grant both permissions.',
+      saved:'Check the saved channel before uploading. Select your MP4 and audience.'};
+    if(Object.hasOwn(notes,result))say(notes[result]);
+  }catch(error){
+    serverPanel(null);
+    $('yt-server-state').textContent='Saved connection unavailable. Reconnect to renew it.';
+  }
+}
+$('yt-save-channel').onclick=async()=>{
+  if(!confirm('Continue to Google to save a channel for private uploads? This reloads the page. Download any unsaved render first.'))return;
+  save();
+  try{location.assign((await serverRequest({action:'connect'})).url)}catch(e){say(e.message)}
+};
+$('yt-key').onclick=async()=>{
+  if(!confirm('Copy a private upload key for '+savedAccount.channel.title+'? Store it only in a trusted worker’s secret settings.'))return;
+  try{
+    const {key}=await serverRequest({action:'key',channelId:savedAccount.channel.id});
+    await navigator.clipboard.writeText(key);
+    say('Private upload key copied. Keep it secret.');
+  }catch(e){say('Could not copy key. Check clipboard permissions and saved connection.')}
+};
+$('yt-forget').onclick=async()=>{
+  if(!confirm('Revoke access for '+savedAccount.channel.title+' and invalidate its automation keys? Google may revoke related grants for this app.'))return;
+  try{
+    await serverRequest({action:'disconnect',channelId:savedAccount.channel.id});
+    accounts.delete(savedAccount.channel.id);
+    if(credentials===savedAccount)credentials=null;
+    savedAccount=null;armed=null;updateArmed();serverPanel(null);showAccount();
+    say('Saved connection removed.');
+  }catch(e){say(e.message)}
+};
 function route(){
   const [page,params]=location.hash.split('?');
   $('youtube').hidden=page!=='#youtube';
   if($('youtube').hidden)return;
+  if(hostedClient&&!checked){checked=true;void restoreChannel()}
   if(hostedClient||value('client'))loadGoogle().catch(()=>{});
   const metadata=new URLSearchParams(params).get('metadata');
   if(!metadata)return;

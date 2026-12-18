@@ -1,0 +1,131 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash,randomBytes} from 'node:crypto';
+import {youtubeHandler} from '../lib/youtube.mjs';
+import {uploadPrivate} from '../web/private-upload.mjs';
+import {videoMetadata} from '../web/youtube-data.mjs';
+
+const host='html-to-mp4-pi.vercel.app', origin='https://'+host;
+const metadata=videoMetadata({title:'Impact',mode:'private',audience:'general',description:'Test',hashtags:'#Test',tags:'one, two'});
+function fixture(configured=true){
+  const store=new Map(), writes=[], env=configured?{
+    YOUTUBE_CLIENT_SECRET:'test-secret',YOUTUBE_ENCRYPTION_KEY:randomBytes(32).toString('hex'),BLOB_READ_WRITE_TOKEN:'test'
+  }:{};
+  const storage={
+    async put(path,data,opts){assert.equal(opts.access,'private'); store.set(path,data)},
+    async get(path,opts){
+      assert.equal(opts.useCache,false);
+      return store.has(path)?{stream:new Response(store.get(path)).body}:null;
+    },
+    async del(path){store.delete(path)}
+  };
+  const state={id:'channel-1',writes,store,refreshes:0};
+  const request=async (url,opts)=>{
+    const u=new URL(url);
+    if(u.pathname==='/token'){
+      assert.equal(opts.body.get('client_secret'),'test-secret');
+      if(opts.body.has('code')){
+        assert.equal(createHash('sha256').update(opts.body.get('code_verifier')).digest('base64url'),state.challenge);
+        return Response.json({refresh_token:'private-refresh',access_token:'consent',scope:state.scopes});
+      }
+      assert.equal(opts.body.get('refresh_token'),'private-refresh');
+      state.refreshes++;
+      if(state.expired)return Response.json({error:'invalid_grant'},{status:400});
+      return Response.json({access_token:'new-access'});
+    }
+    if(u.pathname==='/revoke'){state.revoked=true;return new Response('')}
+    if(u.pathname.endsWith('/channels'))return Response.json({items:[{id:state.id,snippet:{title:'Test channel'}}]});
+    assert.equal(opts.headers.Authorization,'Bearer new-access');
+    if(opts.method==='POST'){
+      assert.equal(u.searchParams.get('notifySubscribers'),'false');
+      assert.deepEqual(JSON.parse(opts.body),metadata);
+      return new Response('',{headers:{location:'https://www.googleapis.com/upload/youtube/v3/videos?upload_id=private-session'}});
+    }
+    writes.push(opts.body);
+    if(state.interrupt)throw Error('private-session');
+    if(opts.headers['Content-Range'].startsWith('bytes 0-2097151/'))
+      return new Response(null,{status:308,headers:{Range:'bytes=0-2097151'}});
+    return Response.json({id:'abc',status:{privacyStatus:'private'},snippet:{channelId:state.id}});
+  };
+  state.call=async(body,headers={},url='/api/youtube')=>{
+    // Recreate the function to simulate separate Vercel instances.
+    const handler=youtubeHandler({env,storage,request});
+    const res={setHeader(k,v){this[k]=v},writeHead(code,h){this.statusCode=code;Object.assign(this,h)},
+      end(s){if(s)this.data=JSON.parse(s)}};
+    await handler({method:body?'POST':'GET',url,headers:{host,origin,'content-type':'application/json',...headers},body},res);
+    assert.doesNotMatch(JSON.stringify(res),/private-refresh|new-access|private-session|test-secret/);
+    return res;
+  };
+  state.login=async()=>{
+    const auth=await state.call({action:'connect'});
+    const u=new URL(auth.data.url);
+    assert.equal(u.searchParams.get('redirect_uri'),origin+'/api/youtube');
+    assert.equal(u.searchParams.get('access_type'),'offline');
+    state.challenge=u.searchParams.get('code_challenge');
+    state.scopes=u.searchParams.get('scope');
+    const flow={cookie:auth['Set-Cookie'].split(';')[0]};
+    const callback='/api/youtube?code=mock&state='+u.searchParams.get('state');
+    const mismatch=await state.call(null,flow,callback+'wrong');
+    assert.match(mismatch.Location,/failed$/);
+    const saved=await state.call(null,flow,callback);
+    assert.equal(saved.statusCode,303);
+    assert.match(saved.Location,/saved$/);
+    assert.match(saved['Set-Cookie'][1],/Secure; HttpOnly; SameSite=Lax/);
+    const browser={cookie:saved['Set-Cookie'][1].split(';')[0]};
+    const {channel}= (await state.call(null,browser)).data;
+    const key=(await state.call({action:'key',channelId:channel.id},browser)).data.key;
+    return {browser,key,worker:{authorization:'Bearer '+key},channelId:channel.id};
+  };
+  return state;
+}
+test('setup, CSRF and authentication fail closed',async()=>{
+  assert.deepEqual((await fixture(false).call()).data,{ready:false});
+  const {call}=fixture();
+  assert.equal((await call({action:'connect'},{origin:'https://attacker.invalid'})).statusCode,403);
+  assert.equal((await call({action:'start'})).statusCode,401);
+  assert.equal((await call({action:'connect'},{host:'untrusted.invalid'})).statusCode,403);
+});
+test('fresh token, encrypted storage and 2 MiB transfer across cold starts',async t=>{
+  const f=fixture(),{key,channelId}=await f.login();
+  for(const [path,value] of f.store)assert.doesNotMatch(path+value,/channel-1|private-refresh/);
+  t.mock.method(globalThis,'fetch',async (url,opts)=>{
+    assert.equal(url,origin+'/api/youtube');
+    assert.ok(opts.body.length<4000000);
+    const r=await f.call(JSON.parse(opts.body),{authorization:opts.headers.Authorization,origin:undefined});
+    return Response.json(r.data,{status:r.statusCode});
+  });
+  const bytes=randomBytes(2097162);
+  const result=await uploadPrivate({key,channelId,metadata,blob:new Blob([bytes])});
+  assert.equal(result.id,'abc');
+  assert.equal(f.refreshes,1);
+  assert.deepEqual(Buffer.concat(f.writes),bytes);
+});
+test('reject wrong channel, public, missing audience, scheduling and expired grant',async()=>{
+  const f=fixture(),{worker,channelId}=await f.login();
+  const start={action:'start',size:12,channelId,metadata};
+  for(const status of [{privacyStatus:'private'},{...metadata.status,privacyStatus:'public'},{...metadata.status,publishAt:'tomorrow'}])
+    assert.equal((await f.call({...start,metadata:{...metadata,status}},worker)).statusCode,400);
+  assert.equal((await f.call({...start,channelId:'other'},worker)).statusCode,409);
+  f.id='other';
+  assert.equal((await f.call(start,worker)).statusCode,409);
+  f.expired=true;
+  assert.equal((await f.call(start,worker)).statusCode,401);
+  assert.equal(f.writes.length,0);
+});
+test('isolate transfers and revoke both browser and worker access',async()=>{
+  const f=fixture(),{worker,browser,channelId}=await f.login();
+  const session=(await f.call({action:'start',size:3,channelId,metadata},browser)).data.session;
+  const chunk={action:'chunk',session,offset:0,data:'YWJj'};
+  f.id='another';
+  const other=await f.login();
+  assert.equal((await f.call(chunk,other.worker)).statusCode,403);
+  assert.equal((await f.call({...chunk,session:'tamper'+session},worker)).statusCode,401);
+  assert.equal((await f.call({action:'key',channelId},worker)).statusCode,403);
+  f.interrupt=true;
+  assert.equal((await f.call(chunk,worker)).statusCode,502);
+  assert.equal(f.writes.length,1);
+  assert.equal((await f.call({action:'disconnect',channelId},browser)).statusCode,200);
+  assert.ok(f.revoked);
+  for(const headers of [worker,browser])assert.equal((await f.call(null,headers)).statusCode,401);
+  assert.equal((await f.call(null,other.browser)).statusCode,200);
+});
