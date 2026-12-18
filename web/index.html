@@ -133,6 +133,8 @@
   #youtube .upload-buttons{display:flex;gap:.5rem;flex-wrap:wrap} #youtube .upload-buttons button{width:auto}
   #youtube-output{overflow-wrap:anywhere} #youtube summary{cursor:pointer}
   #yt-persistent{display:grid;gap:.7rem;border:1px solid var(--border);padding:1rem;border-radius:.8rem;overflow-wrap:anywhere;min-width:0}
+  #yt-connection-note{padding:.75rem;border-radius:.5rem;background:#fff2d8;color:#713900;line-height:1.45}
+  #yt-connection-note[data-ok="true"]{background:#ddf8ec;color:#125235}
   #yt-persistent h3{margin:0;font-size:1rem}
   #yt-persistent p,#yt-persistent small{line-height:1.5}
   #yt-persistent summary{font-weight:600}
@@ -191,6 +193,7 @@
     <h2 id="youtube-title">YouTube upload</h2>
     <section id="yt-persistent" hidden>
       <h3>Private upload automation</h3>
+      <div id="yt-connection-note" role="status" hidden></div>
       <p id="yt-server-state" role="status"></p>
       <div class="upload-buttons">
         <button type="button" id="yt-save-channel" hidden>Connect for private uploads</button>

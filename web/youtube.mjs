@@ -67,7 +67,7 @@ function showChannelList(){
   const list=$('yt-channel-list');
   list.replaceChildren();
   $('yt-channels').hidden=accounts.size===0;
-  $('yt-connect').textContent=accounts.size?'Connect another channel':'Connect YouTube';
+  $('yt-connect').textContent=accounts.size?'Connect another channel':hostedClient?'Connect for this tab only':'Connect YouTube';
   $('yt-disconnect').hidden=!Array.from(accounts.values()).some(a=>!a.saved);
   $('yt-disconnect').textContent=savedAccount?'Disconnect temporary channels':accounts.size>1?'Disconnect all':'Disconnect';
   for(const [id,account] of accounts){
@@ -117,7 +117,7 @@ function showAccount(){
   modeChanged();
   showChannelList();
   $('yt-account').textContent=credentials
-    ? 'Connected to '+credentials.channel.title
+    ? 'Connected to '+credentials.channel.title+(hostedClient?(credentials.saved?' · Saved':' · This tab only'):'')
     : (accounts.size?'Select a channel to receive uploads.':'YouTube is disconnected.');
 }
 function active(){
@@ -276,15 +276,47 @@ function serverPanel(channel,ready=true){
   $('yt-save-channel').textContent=channel?'Renew Google access':'Connect for private uploads';
   for(const id of ['yt-forget','yt-key','yt-key-note'])$(id).hidden=!channel;
   $('yt-server-state').textContent=channel
-    ? channel.title+' · '+channel.id+' · Private only. Disconnecting revokes saved access and worker keys.'
-    : ready?'Save one channel for future private uploads. The server encrypts Google access and renews it automatically. For a temporary connection, use the button below.'
+    ? channel.title+' · '+channel.id+' · Private uploads only. Disconnecting revokes saved access and worker keys.'
+    : ready?'Save one channel for future private uploads. The server encrypts Google access and renews it automatically. Use the same browser through Google sign-in and allow both YouTube permissions.'
     :'Server setup is incomplete. Temporary YouTube connections are still available below.';
 }
+const connectionNotes={
+  session:'The sign-in cookie was missing or expired. Open the upload page directly in Chrome or Safari, allow cookies and finish sign-in in this browser within 10 minutes.',
+  state:'The sign-in tabs did not match. Close older sign-in tabs and start again in this one.',
+  canceled:'Google did not complete consent. Select the account that manages your channel and allow both YouTube permissions.',
+  grant:'The Google authorization code expired or was already used. Start a fresh sign-in here.',
+  client:'Google rejected the OAuth client. The site owner must check the client ID and matching client secret in Vercel before you retry.',
+  exchange:'The server could not exchange the Google authorization code. Check the Google web client settings and redirect URI.',
+  offline:'Google did not grant offline access. Choose the correct channel and grant offline access when prompted.',
+  permissions:'Google did not grant both permissions. Select both YouTube permissions for viewing the channel and managing uploads.',
+  api_disabled:'Enable YouTube Data API v3 in the Google Cloud project that owns this web client.',
+  quota:'The YouTube API quota is exhausted. Wait for the quota to reset before reconnecting.',
+  no_channel:'Google returned no YouTube channel. Choose the Google account or Brand Account that manages your channel.',
+  multiple:'Google returned multiple channels. Select a single YouTube channel in the Google account chooser.',
+  channel:'Google sign-in succeeded, but YouTube could not verify the channel. Check channel permissions and YouTube Data API access.',
+  storage:'Google verified the channel but Vercel could not save it. The site owner must check the private Blob store and its production token.',
+  failed:'Could not finish sign-in. Check the app configuration before trying again.',
+  browser:'Google returned successfully but this browser did not retain the saved session. Use the same browser with cookies enabled.',
+  read:'The saved connection could not be loaded. Refresh this page in the same browser before signing in again.'
+};
+function connectionNote(message='',ok=false){
+  const note=$('yt-connection-note');
+  note.hidden=!message;
+  note.dataset.ok=String(ok);
+  note.textContent=message;
+}
 async function restoreChannel(){
+  let pending=false;
+  try{
+    pending=Number(sessionStorage.getItem('yt-consent-until'))>Date.now();
+    sessionStorage.removeItem('yt-consent-until');
+  }catch{}
   const result=new URLSearchParams(location.hash.split('?')[1]).get('connection');
   if(result)history.replaceState(null,'','#youtube');
+  let issue=Object.hasOwn(connectionNotes,result)?connectionNotes[result]:null;
   try{
-    const {ready,channel}=await serverRequest();
+    const {ready,channel,outcome}=await serverRequest();
+    if(!result&&Object.hasOwn(connectionNotes,outcome))issue=connectionNotes[outcome];
     serverPanel(channel,ready);
     if(channel){
       savedAccount={channel,saved:true,expires:Infinity};
@@ -292,19 +324,30 @@ async function restoreChannel(){
       if(!credentials){credentials=savedAccount;$('yt-mode').value='private'}
       showAccount();
     }
-    const notes={failed:'Could not save Google access. Check your OAuth settings and retry.',
-      canceled:'Google consent canceled.',permissions:'Choose one channel and grant both permissions.',
-      saved:'Check the saved channel before uploading. Select your MP4 and audience.'};
-    if(Object.hasOwn(notes,result))say(notes[result]);
+    if(issue)connectionNote(issue);
+    else if(channel)connectionNote(channel.title+' · Saved for private uploads',true);
+    else if((result||outcome)==='saved')connectionNote(connectionNotes.browser);
+    else if(pending)connectionNote('Sign-in returned without a saved channel. Open this site directly in Chrome or Safari and stay in that browser through consent.');
   }catch(error){
     serverPanel(null);
-    $('yt-server-state').textContent='Saved connection unavailable. Reconnect to renew it.';
+    connectionNote(issue||connectionNotes.read);
   }
+  if(result)$('yt-persistent').scrollIntoView({block:'start'});
 }
 $('yt-save-channel').onclick=async()=>{
   if(!confirm('Continue to Google to save a channel for private uploads? This reloads the page. Download any unsaved render first.'))return;
   save();
-  try{location.assign((await serverRequest({action:'connect'})).url)}catch(e){say(e.message)}
+  const button=$('yt-save-channel');
+  button.disabled=true;
+  try{
+    const {url}=await serverRequest({action:'connect'});
+    const state=new URL(url).searchParams.get('state');
+    try{await serverRequest({action:'check_flow',state})}
+    catch{connectionNote(connectionNotes.session);return}
+    try{sessionStorage.setItem('yt-consent-until',String(Date.now()+600000))}catch{}
+    location.assign(url);
+  }catch(e){connectionNote(e.message)}
+  finally{button.disabled=false}
 };
 $('yt-key').onclick=async()=>{
   if(!confirm('Copy a private upload key for '+savedAccount.channel.title+'? Store it only in a trusted worker’s secret settings.'))return;
@@ -321,7 +364,7 @@ $('yt-forget').onclick=async()=>{
     accounts.delete(savedAccount.channel.id);
     if(credentials===savedAccount)credentials=null;
     savedAccount=null;armed=null;updateArmed();serverPanel(null);showAccount();
-    say('Saved connection removed.');
+    connectionNote();say('Saved connection removed.');
   }catch(e){say(e.message)}
 };
 function route(){

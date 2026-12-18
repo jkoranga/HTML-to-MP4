@@ -25,6 +25,7 @@ function fixture(configured=true){
     if(u.pathname==='/token'){
       assert.equal(opts.body.get('client_secret'),'test-secret');
       if(opts.body.has('code')){
+        if(state.clientError)return Response.json({error:'invalid_client'},{status:401});
         assert.equal(createHash('sha256').update(opts.body.get('code_verifier')).digest('base64url'),state.challenge);
         return Response.json({refresh_token:'private-refresh',access_token:'consent',scope:state.scopes});
       }
@@ -50,7 +51,7 @@ function fixture(configured=true){
   state.call=async(body,headers={},url='/api/youtube')=>{
     // Recreate the function to simulate separate Vercel instances.
     const handler=youtubeHandler({env,storage,request});
-    const res={setHeader(k,v){this[k]=v},writeHead(code,h){this.statusCode=code;Object.assign(this,h)},
+    const res={getHeader(k){return this[k]},setHeader(k,v){this[k]=v},writeHead(code,h){this.statusCode=code;Object.assign(this,h)},
       end(s){if(s)this.data=JSON.parse(s)}};
     await handler({method:body?'POST':'GET',url,headers:{host,origin,'content-type':'application/json',...headers},body},res);
     assert.doesNotMatch(JSON.stringify(res),/private-refresh|new-access|private-session|test-secret/);
@@ -66,8 +67,10 @@ function fixture(configured=true){
     const flow={cookie:auth['Set-Cookie'].split(';')[0]};
     const callback='/api/youtube?code=mock&state='+u.searchParams.get('state');
     const mismatch=await state.call(null,flow,callback+'wrong');
-    assert.match(mismatch.Location,/failed$/);
+    assert.match(mismatch.Location,/state$/);
+    assert.equal((await state.call({action:'check_flow',state:u.searchParams.get('state')},flow)).data.ok,true);
     const saved=await state.call(null,flow,callback);
+    if(state.clientError)return saved;
     assert.equal(saved.statusCode,303);
     assert.match(saved.Location,/saved$/);
     assert.match(saved['Set-Cookie'][1],/Secure; HttpOnly; SameSite=Lax/);
@@ -128,4 +131,19 @@ test('isolate transfers and revoke both browser and worker access',async()=>{
   assert.ok(f.revoked);
   for(const headers of [worker,browser])assert.equal((await f.call(null,headers)).statusCode,401);
   assert.equal((await f.call(null,other.browser)).statusCode,200);
+});
+
+test('catch lost cookies before Google, report callback failures without credentials',async()=>{
+  const f=fixture();
+  assert.equal((await f.call({action:'check_flow',state:'unknown'})).statusCode,401);
+  const missing=await f.call(null,{},'/api/youtube?code=abc&state=none');
+  assert.match(missing.Location,/connection=session$/);
+  f.clientError=true;
+  const failed=await f.login();
+  assert.match(failed.Location,/connection=client$/);
+  const result=failed['Set-Cookie'].find(c=>c.startsWith('__Host-yt-result='));
+  const check=await f.call(null,{cookie:result.split(';')[0]});
+  assert.equal(check.data.outcome,'client');
+  assert.match(check['Set-Cookie'],/Max-Age=0/);
+  assert.equal(f.store.size,0);
 });

@@ -7,7 +7,7 @@ const mp4=process.argv[2];
 const bytes=mp4?readFileSync(mp4):Buffer.alloc(5000000,42),digest=createHash('sha256');
 try{
  const page=await browser.newPage({viewport:{width:375,height:800}});
- let ready=false,channel,offset=0,count=0;
+ let ready=false,channel,outcome,offset=0,count=0;
  const errors=[];
  page.on('pageerror',e=>errors.push(e.message));
  page.on('dialog',d=>d.accept());
@@ -16,7 +16,7 @@ try{
    if(url.host!=='html-to-mp4-pi.vercel.app')return route.abort();
    if(url.pathname==='/api/youtube'){
      const body=req.postDataJSON();
-     if(req.method()==='GET')return route.fulfill({json:{ready,channel}});
+     if(req.method()==='GET')return route.fulfill({json:{ready,channel,outcome}});
      assert.ok(body.channelId||body.action==='chunk');
      if(body.action==='start'){
        assert.equal(body.metadata.status.privacyStatus,'private');
@@ -41,9 +41,21 @@ try{
  await page.click('#yt-owner summary');
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
  await page.selectOption('#yt-mode','public');
- ready=true;channel={title:'Mock channel',id:'mock-id'};
+ ready=true;outcome='storage';
+ await page.reload();
+ await page.getByText(/Vercel could not save/).waitFor({timeout:5000});
+ assert.ok(await page.locator('#yt-key').isHidden());
+ outcome=undefined;
+ await page.evaluate(()=>sessionStorage.setItem('yt-consent-until',String(Date.now()+60000)));
+ await page.reload();
+ await page.getByText(/Sign-in returned without a saved channel/).waitFor({timeout:5000});
+ await page.goto('https://html-to-mp4-pi.vercel.app/#youtube?connection=client');
+ await page.reload();
+ await page.getByText(/Google rejected the OAuth client/).waitFor({timeout:5000});
+ channel={title:'Mock channel',id:'mock-id'};
  await page.reload();
  await page.locator('#yt-key').waitFor({timeout:4000});
+ assert.match(await page.innerText('#yt-connection-note'),/Mock channel · Saved/);
  assert.equal(await page.inputValue('#yt-mode'),'private');
  assert.ok(await page.locator('#yt-mode option[value="public"]').isDisabled());
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
