@@ -127,6 +127,11 @@
   }
   @media (max-width: 360px) { .settings { grid-template-columns: 1fr; } }
   #screen{background:#070d18;border-radius:14px;overflow:hidden;display:grid;place-items:center;min-height:240px;color:white} #screen video,#screen iframe{width:100%;height:min(60vh,680px);border:0;object-fit:contain} #empty{text-align:center} #empty strong{font-size:3rem;color:#75dafa} #empty p{color:#c2d1e2} #connect code,#source-review{white-space:pre-wrap;overflow-wrap:anywhere;padding:1rem;border:1px solid var(--border);border-radius:10px;max-height:250px;overflow:auto} #connect h3,#connect p{margin:0} #last-render{width:auto} #preview,#connect,#incoming{max-width:48rem;margin:auto;grid-template-columns:minmax(0,1fr)} .brand{flex-wrap:wrap}
+
+  #youtube{max-width:48rem;margin:auto;grid-template-columns:minmax(0,1fr)}
+  #youtube form{gap:1rem} #youtube p{margin:0} #youtube textarea{min-height:6rem;width:100%;resize:vertical}
+  #youtube .upload-buttons{display:flex;gap:.5rem;flex-wrap:wrap} #youtube .upload-buttons button{width:auto}
+  #youtube-output{overflow-wrap:anywhere} #youtube summary{cursor:pointer}
 </style>
 <header class="site-header" id="home">
   <div class="brand">
@@ -140,7 +145,7 @@
     <nav class="site-nav" id="site-navigation" aria-label="Main navigation">
       <a href="#home" aria-current="page">Home</a>
       <a href="#audio-to-srt">Audio to SRT File</a>
-      <a href="#preview">Video preview</a><a href="#connect">Connect MCP</a>
+      <a href="#preview">Video preview</a><a href="#connect">Connect MCP</a><a href="#youtube">YouTube upload</a>
     </nav>
   </div>
 </header>
@@ -169,6 +174,42 @@
     <h2>Shared project</h2><p id="shared-note">Only open content you trust. HTML projects run scripts inside a sandbox.</p>
     <details><summary>Inspect source</summary><pre id="source-review"></pre></details>
     <button id="accept-project" disabled>Open project</button><a href="#home">Cancel</a>
+  </section>
+  <section id="youtube" class="panel" aria-labelledby="youtube-title" hidden>
+    <h2 id="youtube-title">YouTube upload</h2>
+    <details id="yt-setup">
+      <summary>Google OAuth setup</summary>
+      <p>Create a Google Cloud Web application OAuth client with the YouTube Data API v3 enabled. Add this site as an authorized JavaScript origin. Enter the public client ID here.</p>
+      <label>OAuth client ID<input id="yt-client" type="text" placeholder="….apps.googleusercontent.com" autocomplete="off"></label>
+    </details>
+    <div class="upload-buttons"><button id="yt-connect" type="button">Connect YouTube</button><button hidden id="yt-disconnect" type="button" class="secondary">Disconnect</button></div>
+    <p id="yt-account" role="status">YouTube is disconnected.</p>
+    <form id="yt-form">
+      <label>MP4 file<input id="yt-file" type="file" accept=".mp4,video/mp4"></label>
+      <button id="yt-render" type="button" class="secondary" hidden>Use latest render</button>
+      <small id="yt-selected">Select an MP4 or use your latest render.</small>
+      <label>Import video metadata<input id="yt-import" type="file" accept=".txt,.json,text/plain,application/json"></label>
+      <label>Alternate titles<select id="yt-options"><option value="">Choose an imported title</option></select></label>
+      <label>Title<input id="yt-title" maxlength="100" required></label>
+      <label>Description<textarea id="yt-description" maxlength="5000"></textarea></label>
+      <label>Hashtags<input id="yt-hashtags" placeholder="#HowThingsWork #Shorts"></label>
+      <label>YouTube tags<input id="yt-tags" placeholder="engineering animation, how things work"></label>
+      <label>Upload destination<select id="yt-mode">
+        <option value="private">Private upload</option><option value="draft">Local draft</option>
+        <option value="unlisted">Unlisted upload</option><option value="public">Public / publish</option>
+      </select><small>Local drafts save metadata on this device. Private uploads appear in YouTube Studio.</small></label>
+      <label>Audience<select id="yt-audience" required>
+        <option value="">Select audience</option><option value="general">No, it’s not made for kids</option>
+        <option value="kids">Yes, it’s made for kids</option>
+      </select></label>
+      <div class="upload-buttons">
+        <button type="submit" id="yt-submit">Upload as private</button>
+        <button type="button" id="yt-arm" class="secondary">Arm upload after next render</button>
+        <button type="button" id="yt-cancel" class="secondary" hidden>Cancel automation</button>
+      </div>
+    </form>
+    <p id="yt-status" role="status"></p><progress id="yt-progress" max="100" value="0" hidden></progress>
+    <a id="youtube-output" hidden target="_blank" rel="noopener">Open in YouTube Studio</a>
   </section>
   <section id="converter-view" class="card" aria-label="Video converter">
     <form id="converter">
@@ -240,6 +281,7 @@
         <button type="button" class="secondary" id="restart">Start over</button>
       </div>
       <a class="download" id="download" download="documentary.mp4" hidden>Download MP4</a>
+      <a class="download secondary" id="yt-from-render" href="#youtube" hidden>Send to YouTube</a>
       <a class="download secondary" id="watch" href="#preview" hidden>Preview MP4</a>
       <a class="download secondary" id="subtitle-download" download="documentary.srt" hidden>Download SRT</a>
       <details id="subtitle-preview" hidden>
@@ -313,6 +355,7 @@
 <script type="module" src="./export.mjs"></script>
 <script type="module" src="./audio-srt.mjs"></script>
 <script type="module" src="./preview.mjs"></script>
+<script type="module" src="./youtube.mjs"></script>
 <script>
   const themeToggle = document.getElementById('theme-toggle');
   function applyTheme(theme) {

@@ -1226,6 +1226,7 @@ async function runJob(job) {
   renderController.signal.throwIfAborted();
   const completed = { ...job, output: mp4 };
   stopRender.hidden = true;
+  window.dispatchEvent(new CustomEvent('mp4-rendered', {detail:{id:completed.id,blob:mp4,name:exportName(completed,'mp4')}}));
   try {
     await resetJob(completed);
   } catch (error) {

@@ -41,6 +41,23 @@ export default async function handler(req,res) {
     if(data.length>24000)return {...reply('Project too large for a link. Open '+origin+' and select your Studio HTML and audio files.'),isError:true};
     return reply(origin+'/#project='+data);
   });
+  server.registerTool('prepare_youtube_upload',{
+    title:'Prepare YouTube upload',
+    annotations,
+    description:'Open the YouTube uploader with up to three recommended-first titles, a description, hashtags and tags. Use only public-safe metadata. The browser user connects YouTube, selects an MP4 and confirms upload. This tool does not authenticate, send files or publish.',
+    inputSchema:{
+      titles:z.array(z.string().min(1).max(100)).min(1).max(3),
+      description:z.string().max(5000).default(''),
+      hashtags:z.array(z.string().max(80)).max(20).default([]),
+      tags:z.array(z.string().max(100)).max(40).default([])
+    }
+  },data=>{
+    const json=JSON.stringify(data);
+    const encoded=encodeURIComponent(json);
+    if(json.length>12000||encoded.length>12000)
+      return {...reply('Metadata is too long for a link. Open '+origin+'/#youtube and import the metadata file.'),isError:true};
+    return reply(origin+'/#youtube?metadata='+encoded);
+  });
   const transport=new StreamableHTTPServerTransport({sessionIdGenerator:undefined,enableJsonResponse:true});
   res.once('close',()=>server.close().catch(()=>{}));
   await server.connect(transport);
