@@ -11,7 +11,8 @@ const hostedClient = location.origin === 'https://html-to-mp4-pi.vercel.app'
 const clientKey='peeksembly-google-client';
 const scope='https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly';
 let credentials,selected,armed,busy=false,oauthRequest=0;
-let googleScript;
+const accounts=new Map();
+let googleScript, expiryTimer;
 const download=$('download');
 const say=text=>{$('yt-status').textContent=text};
 const config=()=>{
@@ -49,11 +50,66 @@ function loadGoogle(){
   return googleScript;
 }
 
+function showChannelList(){
+  clearTimeout(expiryTimer);
+  for(const [id,account] of accounts){
+    if(account.expires<=Date.now())accounts.delete(id);
+  }
+  if(credentials&&!accounts.has(credentials.channel.id)){
+    credentials=null;armed=null;updateArmed();
+  }
+  const list=$('yt-channel-list');
+  list.replaceChildren();
+  $('yt-channels').hidden=accounts.size===0;
+  $('yt-connect').textContent=accounts.size?'Connect another channel':'Connect YouTube';
+  $('yt-disconnect').hidden=accounts.size===0;
+  $('yt-disconnect').textContent=accounts.size>1?'Disconnect all':'Disconnect';
+  for(const [id,account] of accounts){
+    const card=document.createElement('button');
+    card.type='button';
+    card.className='yt-channel';
+    const isActive=credentials?.channel.id===id;
+    card.setAttribute('aria-pressed',String(isActive));
+    const avatar=document.createElement('span');
+    avatar.className='yt-avatar';
+    avatar.setAttribute('aria-hidden','true');
+    const initial=Array.from(account.channel.title.trim())[0]?.toUpperCase()||'Y';
+    avatar.textContent=initial;
+    if(account.channel.logo?.startsWith('https://')){
+      const image=new Image(44,44);
+      image.alt='';
+      image.referrerPolicy='no-referrer';
+      image.onload=()=>avatar.replaceChildren(image);
+      image.src=account.channel.logo;
+    }
+    const name=document.createElement('span');
+    name.className='yt-channel-name';
+    name.textContent=account.channel.title;
+    const action=document.createElement('span');
+    action.className='yt-channel-action';
+    action.textContent=isActive?'Upload target':'Select';
+    card.append(avatar,name,action);
+    card.onclick=()=>{
+      if(account.expires<=Date.now()){showAccount();say('Reconnect this channel to renew access.');return}
+      if(isActive)return;
+      credentials=account;
+      armed=null;updateArmed();showAccount();
+      Array.from(list.children).find(node=>node.getAttribute('aria-pressed')==='true')?.focus();
+      say('Upload target set to '+account.channel.title+'.');
+    };
+    list.append(card);
+  }
+  if(accounts.size){
+    const nextExpiry=Math.min(...Array.from(accounts.values(),account=>account.expires));
+    expiryTimer=setTimeout(showAccount,Math.max(1,nextExpiry-Date.now()));
+  }
+}
+
 function showAccount(){
+  showChannelList();
   $('yt-account').textContent=credentials
     ? 'Connected to '+credentials.channel.title
-    : 'YouTube is disconnected.';
-  $('yt-disconnect').hidden=!credentials;
+    : (accounts.size?'Select a channel to receive uploads.':'YouTube is disconnected.');
 }
 function active(){
   if(!credentials||Date.now()>=credentials.expires){
@@ -90,6 +146,7 @@ $('yt-connect').onclick=async()=>{
           const channel=await getChannel(response.access_token);
           if(attempt!==oauthRequest)return;
           credentials={token:response.access_token,expires:Date.now()+Number(response.expires_in)*1000-15000,channel};
+          accounts.set(channel.id,credentials);
           showAccount();say('Review your video details before uploading.');
         }catch(error){if(attempt===oauthRequest)say(error.message)}
       }
@@ -99,10 +156,11 @@ $('yt-connect').onclick=async()=>{
 };
 $('yt-disconnect').onclick=()=>{
   oauthRequest+=1;
-  const token=credentials?.token;
+  const tokens=Array.from(accounts.values(),account=>account.token);
+  accounts.clear();
   credentials=null;armed=null;
   showAccount();updateArmed();
-  if(token)google.accounts.oauth2.revoke(token,()=>{});
+  for(const token of tokens)google.accounts.oauth2.revoke(token,()=>{});
   say('Disconnected.');
 };
 function select(file,name){

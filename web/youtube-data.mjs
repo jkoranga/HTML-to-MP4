@@ -43,9 +43,12 @@ async function apiError(response){
 export async function getChannel(token) {
   const response=await fetch(api+'/channels?part=snippet&mine=true',{headers:{Authorization:'Bearer '+token}});
   if(!response.ok)throw await apiError(response);
-  const item=(await response.json()).items?.[0];
-  if(!item)throw Error('The signed-in account did not return a YouTube channel.');
-  return {id:item.id,title:item.snippet.title};
+  const {items, nextPageToken}=await response.json();
+  if(!items?.length)throw Error('The signed-in account did not return a YouTube channel.');
+  if(items.length!==1||nextPageToken)throw Error('Google returned more than one channel for this sign-in. Use YouTube’s account chooser to authorize a specific channel before uploading.');
+  const {id,snippet}=items[0];
+  const logo=snippet.thumbnails?.medium?.url || snippet.thumbnails?.default?.url;
+  return {id,title:snippet.title,logo};
 }
 
 export async function uploadVideo({token,blob,metadata,onProgress}) {
