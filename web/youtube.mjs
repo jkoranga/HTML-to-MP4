@@ -4,6 +4,10 @@ const $ = id => document.getElementById(id);
 const value = name => $('yt-'+name).value;
 const fields=['title','description','hashtags','tags','mode','audience'];
 const draftKey='peeksembly-youtube-draft';
+// OAuth web client IDs are public. Only use the shared client on its authorized origin.
+const hostedClient = location.origin === 'https://html-to-mp4-pi.vercel.app'
+  ? '106490166356-j2n7cuagea0hh431elgnn15tmde8qo1t.apps.googleusercontent.com'
+  : '';
 const clientKey='peeksembly-google-client';
 const scope='https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly';
 let credentials,selected,armed,busy=false,oauthRequest=0;
@@ -30,6 +34,7 @@ for(const name of fields){
 if(!['private','draft','unlisted','public'].includes(value('mode')))$('yt-mode').value='private';
 modeChanged();
 try{$('yt-client').value=localStorage.getItem(clientKey)||''}catch{}
+$('yt-setup').hidden=Boolean(hostedClient);
 $('yt-setup').open=!value('client');
 
 function loadGoogle(){
@@ -59,11 +64,11 @@ function active(){
 }
 
 $('yt-connect').onclick=async()=>{
-  const client=value('client').trim();
+  const client=hostedClient||value('client').trim();
   if(!/^[a-z0-9-]+\.apps\.googleusercontent\.com$/i.test(client)){
     $('yt-setup').open=true;say('Enter a Google OAuth Web application client ID.');return;
   }
-  try{localStorage.setItem(clientKey,client)}catch{}
+  if(!hostedClient){try{localStorage.setItem(clientKey,client)}catch{}}
   const attempt=++oauthRequest;
   armed=null;updateArmed();
   try{
@@ -195,7 +200,7 @@ function route(){
   const [page,params]=location.hash.split('?');
   $('youtube').hidden=page!=='#youtube';
   if($('youtube').hidden)return;
-  if(value('client'))loadGoogle().catch(()=>{});
+  if(hostedClient||value('client'))loadGoogle().catch(()=>{});
   const metadata=new URLSearchParams(params).get('metadata');
   if(!metadata)return;
   try{
