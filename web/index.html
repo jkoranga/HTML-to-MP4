@@ -132,6 +132,14 @@
   #youtube form{gap:1rem} #youtube p{margin:0} #youtube textarea{min-height:6rem;width:100%;resize:vertical}
   #youtube .upload-buttons{display:flex;gap:.5rem;flex-wrap:wrap} #youtube .upload-buttons button{width:auto}
   #youtube-output{overflow-wrap:anywhere} #youtube summary{cursor:pointer}
+  #yt-channels h3{margin:0 0 .75rem}
+  #yt-channel-list{display:grid;gap:.6rem}
+  #yt-channel-list .yt-channel{width:100%;display:flex;align-items:center;gap:.8rem;text-align:left;background:Canvas;color:CanvasText;border:1px solid var(--border);border-radius:.75rem;padding:.65rem .8rem}
+  #yt-channel-list .yt-channel[aria-pressed="true"]{border-color:var(--blue);box-shadow:inset 0 0 0 1px var(--blue)}
+  .yt-avatar{flex:none;display:grid;place-items:center;width:44px;height:44px;border-radius:50%;overflow:hidden;background:#263d5e;color:#fff}
+  .yt-avatar img{width:100%;height:100%;object-fit:cover}
+  .yt-channel-name{flex:1;min-width:0;overflow-wrap:anywhere}
+  .yt-channel-action{font-size:.75rem;font-weight:650;color:var(--muted);text-align:right}
 </style>
 <header class="site-header" id="home">
   <div class="brand">
@@ -184,6 +192,10 @@
     </details>
     <div class="upload-buttons"><button id="yt-connect" type="button">Connect YouTube</button><button hidden id="yt-disconnect" type="button" class="secondary">Disconnect</button></div>
     <p id="yt-account" role="status">YouTube is disconnected.</p>
+    <section id="yt-channels" aria-labelledby="yt-channels-title" hidden>
+      <h3 id="yt-channels-title">Connected channels</h3>
+      <div id="yt-channel-list" role="group" aria-label="Upload channel"></div>
+    </section>
     <form id="yt-form">
       <label>MP4 file<input id="yt-file" type="file" accept=".mp4,video/mp4"></label>
       <button id="yt-render" type="button" class="secondary" hidden>Use latest render</button>
