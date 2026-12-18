@@ -282,6 +282,7 @@ function serverPanel(channel,ready=true){
 }
 const connectionNotes={
   session:'The sign-in cookie was missing or expired. Open the upload page directly in Chrome or Safari, allow cookies and finish sign-in in this browser within 10 minutes.',
+  tab:'Google returned in a different tab or browser. Open this page from Chrome or Safari’s address bar and complete sign-in in that tab.',
   state:'The sign-in tabs did not match. Close older sign-in tabs and start again in this one.',
   canceled:'Google did not complete consent. Select the account that manages your channel and allow both YouTube permissions.',
   grant:'The Google authorization code expired or was already used. Start a fresh sign-in here.',
@@ -306,17 +307,33 @@ function connectionNote(message='',ok=false){
   note.textContent=message;
 }
 async function restoreChannel(){
-  let pending=false;
+  let pending=false,proof;
   try{
     pending=Number(sessionStorage.getItem('yt-consent-until'))>Date.now();
+    proof=sessionStorage.getItem('yt-oauth-proof');
     sessionStorage.removeItem('yt-consent-until');
+    sessionStorage.removeItem('yt-oauth-proof');
   }catch{}
-  const result=new URLSearchParams(location.hash.split('?')[1]).get('connection');
-  if(result)history.replaceState(null,'','#youtube');
+  const params=new URLSearchParams(location.hash.split('?')[1]);
+  let result=params.get('connection');
+  const receipt=params.get('receipt');
+  if(result||receipt)history.replaceState(null,'','#youtube');
+  if(result==='resume'){
+    if(!proof||!receipt)result='tab';
+    else{
+      try{
+        const resumed=await serverRequest({action:'resume_oauth',proof,receipt});
+        result=resumed.outcome;
+      }catch{
+        result='tab';
+      }
+    }
+  }
   let issue=Object.hasOwn(connectionNotes,result)?connectionNotes[result]:null;
   try{
     const {ready,channel,outcome}=await serverRequest();
     if(!result&&Object.hasOwn(connectionNotes,outcome))issue=connectionNotes[outcome];
+    if(!result&&outcome==='resume')issue=connectionNotes.tab;
     serverPanel(channel,ready);
     if(channel){
       savedAccount={channel,saved:true,expires:Infinity};
@@ -340,11 +357,11 @@ $('yt-save-channel').onclick=async()=>{
   const button=$('yt-save-channel');
   button.disabled=true;
   try{
-    const {url}=await serverRequest({action:'connect'});
-    const state=new URL(url).searchParams.get('state');
-    try{await serverRequest({action:'check_flow',state})}
-    catch{connectionNote(connectionNotes.session);return}
-    try{sessionStorage.setItem('yt-consent-until',String(Date.now()+600000))}catch{}
+    const {url,proof}=await serverRequest({action:'connect'});
+    try{
+      sessionStorage.setItem('yt-oauth-proof',proof);
+      sessionStorage.setItem('yt-consent-until',String(Date.now()+600000));
+    }catch{}
     location.assign(url);
   }catch(e){connectionNote(e.message)}
   finally{button.disabled=false}

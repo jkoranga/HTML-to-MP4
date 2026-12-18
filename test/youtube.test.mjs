@@ -66,7 +66,7 @@ function fixture(configured=true){
     state.scopes=u.searchParams.get('scope');
     const flow={cookie:auth['Set-Cookie'].split(';')[0]};
     const callback='/api/youtube?code=mock&state='+u.searchParams.get('state');
-    const mismatch=await state.call(null,flow,callback+'wrong');
+    const mismatch=await state.call(null,flow,'/api/youtube?code=mock&state='+randomBytes(32).toString('base64url'));
     assert.match(mismatch.Location,/state$/);
     assert.equal((await state.call({action:'check_flow',state:u.searchParams.get('state')},flow)).data.ok,true);
     const saved=await state.call(null,flow,callback);
@@ -146,4 +146,29 @@ test('catch lost cookies before Google, report callback failures without credent
   assert.equal(check.data.outcome,'client');
   assert.match(check['Set-Cookie'],/Max-Age=0/);
   assert.equal(f.store.size,0);
+});
+
+test('finish consent after the browser omits its sign-in cookie on return',async()=>{
+  const f=fixture();
+  const begin=async()=>{
+    const response=await f.call({action:'connect'});
+    return {params:new URL(response.data.url).searchParams,proof:response.data.proof};
+  };
+  const other=await begin(), login=await begin();
+  f.challenge=login.params.get('code_challenge');
+  f.scopes=login.params.get('scope');
+  const callback=await f.call(null,{},'/api/youtube?code=mock&state='+login.params.get('state'));
+  const returned=new URLSearchParams(new URL(callback.Location).hash.split('?')[1]);
+  assert.equal(returned.get('connection'),'resume');
+  assert.doesNotMatch(callback.Location,/code=|mock/);
+  assert.equal(f.store.size,0);
+  const action={action:'resume_oauth',receipt:returned.get('receipt')};
+  assert.equal((await f.call({...action,proof:other.proof})).statusCode,409);
+  assert.equal((await f.call({...action,proof:'wrong'})).statusCode,401);
+  assert.equal(f.store.size,0);
+  const result=await f.call({...action,proof:login.proof});
+  assert.equal(result.data.outcome,'saved');
+  const cookie=result['Set-Cookie'].find(c=>c.startsWith('__Host-yt-browser='));
+  assert.match(cookie,/Secure; HttpOnly; SameSite=Lax/);
+  assert.equal((await f.call(null,{cookie:cookie.split(';')[0]})).data.channel.id,f.id);
 });

@@ -7,7 +7,7 @@ const mp4=process.argv[2];
 const bytes=mp4?readFileSync(mp4):Buffer.alloc(5000000,42),digest=createHash('sha256');
 try{
  const page=await browser.newPage({viewport:{width:375,height:800}});
- let ready=false,channel,outcome,offset=0,count=0;
+ let ready=false,channel,outcome,offset=0,count=0,resumeCount=0;
  const errors=[];
  page.on('pageerror',e=>errors.push(e.message));
  page.on('dialog',d=>d.accept());
@@ -17,6 +17,13 @@ try{
    if(url.pathname==='/api/youtube'){
      const body=req.postDataJSON();
      if(req.method()==='GET')return route.fulfill({json:{ready,channel,outcome}});
+     if(body.action==='resume_oauth'){
+       assert.equal(body.proof,'offline-test-proof');
+       assert.equal(body.receipt,'offline-test-receipt');
+       channel={title:'Mock channel',id:'mock-id'};
+       resumeCount++;
+       return route.fulfill({json:{outcome:'saved'}});
+     }
      assert.ok(body.channelId||body.action==='chunk');
      if(body.action==='start'){
        assert.equal(body.metadata.status.privacyStatus,'private');
@@ -52,10 +59,14 @@ try{
  await page.goto('https://html-to-mp4-pi.vercel.app/#youtube?connection=client');
  await page.reload();
  await page.getByText(/Google rejected the OAuth client/).waitFor({timeout:5000});
- channel={title:'Mock channel',id:'mock-id'};
+ await page.evaluate(()=>sessionStorage.setItem('yt-oauth-proof','offline-test-proof'));
+ await page.goto('https://html-to-mp4-pi.vercel.app/#youtube?connection=resume&receipt=offline-test-receipt');
  await page.reload();
  await page.locator('#yt-key').waitFor({timeout:4000});
  assert.match(await page.innerText('#yt-connection-note'),/Mock channel · Saved/);
+ assert.equal(resumeCount,1);
+ assert.equal(new URL(page.url()).hash,'#youtube');
+ assert.equal(await page.evaluate(()=>sessionStorage.getItem('yt-oauth-proof')),null);
  assert.equal(await page.inputValue('#yt-mode'),'private');
  assert.ok(await page.locator('#yt-mode option[value="public"]').isDisabled());
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
