@@ -30,7 +30,7 @@ function updateView() {
   const isAudio = location.hash === '#audio-to-srt';
   audioView.hidden = !isAudio;
   const section = location.hash.split('?')[0];
-  homeView.hidden = isAudio || ['#preview','#connect'].includes(section) || section.startsWith('#project=');
+  homeView.hidden = isAudio || ['#preview','#connect','#youtube'].includes(section) || section.startsWith('#project=');
   for (const link of nav.querySelectorAll('a')) {
     if (link.hash === (section || '#home')) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
