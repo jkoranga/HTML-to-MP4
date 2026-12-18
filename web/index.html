@@ -135,6 +135,8 @@
   #yt-persistent{display:grid;gap:.7rem;border:1px solid var(--border);padding:1rem;border-radius:.8rem;overflow-wrap:anywhere;min-width:0}
   #yt-connection-note{padding:.75rem;border-radius:.5rem;background:#fff2d8;color:#713900;line-height:1.45}
   #yt-connection-note[data-ok="true"]{background:#ddf8ec;color:#125235}
+  #yt-handoff,#yt-recover{display:grid;gap:.6rem}
+  #yt-handoff input,#yt-recover input{width:100%;max-width:100%}
   #yt-persistent h3{margin:0;font-size:1rem}
   #yt-persistent p,#yt-persistent small{line-height:1.5}
   #yt-persistent summary{font-weight:600}
@@ -200,6 +202,18 @@
         <button type="button" id="yt-key" class="secondary" hidden>Copy automation key</button>
         <button type="button" id="yt-forget" class="secondary" hidden>Disconnect saved channel</button>
       </div>
+      <div id="yt-handoff" hidden>
+        <small>If your phone switches browsers during Google sign-in, use this recovery code on the page Google opens. It expires in 10 minutes.</small>
+        <label id="yt-code-fallback" hidden>Recovery code<input id="yt-code-value" readonly autocomplete="off"></label>
+        <div class="upload-buttons">
+          <button type="button" id="yt-copy-recovery" class="secondary">Copy recovery code</button>
+          <button type="button" id="yt-google-continue">Continue to Google</button>
+        </div>
+      </div>
+      <form id="yt-recover" hidden>
+        <label>Recovery code<input id="yt-recovery-code" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="1029" required></label>
+        <button type="submit" id="yt-complete-recovery">Complete connection</button>
+      </form>
       <small id="yt-key-note" hidden>For a trusted local worker only. Store the key as YOUTUBE_UPLOAD_KEY. It can upload private videos for up to 90 days. Keep it out of chat and project files.</small>
       <details id="yt-owner" hidden>
         <summary>Finish server setup</summary>

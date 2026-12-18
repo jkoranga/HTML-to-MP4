@@ -8,17 +8,21 @@ const bytes=mp4?readFileSync(mp4):Buffer.alloc(5000000,42),digest=createHash('sh
 try{
  const page=await browser.newPage({viewport:{width:375,height:800}});
  let ready=false,channel,outcome,offset=0,count=0,resumeCount=0;
+ const proof='x'.repeat(128),flow='y'.repeat(43);
  const errors=[];
  page.on('pageerror',e=>errors.push(e.message));
  page.on('dialog',d=>d.accept());
- await page.route('**/*',async route=>{
+ const mockRoute=async route=>{
    const req=route.request(),url=new URL(req.url());
    if(url.host!=='html-to-mp4-pi.vercel.app')return route.abort();
    if(url.pathname==='/api/youtube'){
      const body=req.postDataJSON();
      if(req.method()==='GET')return route.fulfill({json:{ready,channel,outcome}});
+     if(body.action==='connect')return route.fulfill({json:{
+       url:'https://accounts.google.com/o/oauth2/v2/auth?state='+flow,proof
+     }});
      if(body.action==='resume_oauth'){
-       assert.equal(body.proof,'offline-test-proof');
+       assert.equal(body.proof,proof);
        assert.equal(body.receipt,'offline-test-receipt');
        channel={title:'Mock channel',id:'mock-id'};
        resumeCount++;
@@ -42,7 +46,8 @@ try{
    const name=url.pathname==='/'?'index.html':url.pathname.slice(1);
    if(!/^[a-z0-9.-]+$/.test(name))return route.abort();
    return route.fulfill({path:'web/'+name,contentType:name.endsWith('.mjs')?'text/javascript':undefined});
- });
+ };
+ await page.route('**/*',mockRoute);
  await page.goto('https://html-to-mp4-pi.vercel.app/#youtube');
  await page.locator('#yt-owner').waitFor({timeout:4000});
  await page.click('#yt-owner summary');
@@ -59,14 +64,17 @@ try{
  await page.goto('https://html-to-mp4-pi.vercel.app/#youtube?connection=client');
  await page.reload();
  await page.getByText(/Google rejected the OAuth client/).waitFor({timeout:5000});
- await page.evaluate(()=>sessionStorage.setItem('yt-oauth-proof','offline-test-proof'));
- await page.goto('https://html-to-mp4-pi.vercel.app/#youtube?connection=resume&receipt=offline-test-receipt');
+ await page.evaluate(({proof,flow})=>localStorage.setItem('yt-connection-in-progress',JSON.stringify({
+   state:flow,proof,expires:Date.now()+60000
+ })),{proof,flow});
+ const returnUrl='https://html-to-mp4-pi.vercel.app/#youtube?connection=resume&receipt=offline-test-receipt&flow='+flow;
+ await page.goto(returnUrl);
  await page.reload();
  await page.locator('#yt-key').waitFor({timeout:4000});
  assert.match(await page.innerText('#yt-connection-note'),/Mock channel · Saved/);
  assert.equal(resumeCount,1);
  assert.equal(new URL(page.url()).hash,'#youtube');
- assert.equal(await page.evaluate(()=>sessionStorage.getItem('yt-oauth-proof')),null);
+ assert.equal(await page.evaluate(()=>localStorage.getItem('yt-connection-in-progress')),null);
  assert.equal(await page.inputValue('#yt-mode'),'private');
  assert.ok(await page.locator('#yt-mode option[value="public"]').isDisabled());
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
@@ -78,6 +86,23 @@ try{
  assert.equal(digest.digest('hex'),createHash('sha256').update(bytes).digest('hex'));
  await page.click('#yt-forget');
  await page.locator('#yt-forget').waitFor({state:'hidden',timeout:5000});
+ // A fresh browser context has neither the original cookies nor either storage entry.
+ await page.context().grantPermissions(['clipboard-read','clipboard-write'],{origin:'https://html-to-mp4-pi.vercel.app'});
+ await page.locator('#yt-save-channel').click();
+ await page.locator('#yt-copy-recovery').click();
+ const copied=await page.evaluate(()=>navigator.clipboard.readText());
+ assert.equal(copied,'ytb1_'+proof);
+ const otherBrowser=await browser.newContext({viewport:{width:375,height:800}});
+ const returned=await otherBrowser.newPage();
+ returned.on('pageerror',e=>errors.push(e.message));
+ await returned.route('**/*',mockRoute);
+ await returned.goto(returnUrl);
+ await returned.locator('#yt-recovery-code').fill(copied);
+ await returned.getByRole('button',{name:'Complete connection'}).click();
+ await returned.getByText('Mock channel · Saved for private uploads',{exact:true}).waitFor({timeout:5000});
+ assert.equal(resumeCount,2);
+ assert.equal(await returned.locator('#yt-recovery-code').inputValue(),'');
+ await otherBrowser.close();
  assert.deepEqual(errors,[]);
  console.log('Mock upload passed, bytes',offset,'chunks',count,'SHA-256 matched. Mobile setup, saved channel restore, private lock and disconnect passed.');
 }finally{await browser.close()}

@@ -268,7 +268,9 @@ window.addEventListener('mp4-rendered',event=>{
     void send(selected,job.metadata,account);
   }catch(error){say(error.message)}
 });
-let savedAccount,checked=false;
+let savedAccount,checked=false,pendingGoogle,recoveryReceipt;
+const oauthStorageKey='yt-connection-in-progress';
+const recoveryPrefix='ytb1_';
 function serverPanel(channel,ready=true){
   $('yt-persistent').hidden=false;
   $('yt-owner').hidden=ready;
@@ -277,12 +279,13 @@ function serverPanel(channel,ready=true){
   for(const id of ['yt-forget','yt-key','yt-key-note'])$(id).hidden=!channel;
   $('yt-server-state').textContent=channel
     ? channel.title+' · '+channel.id+' · Private uploads only. Disconnecting revokes saved access and worker keys.'
-    : ready?'Save one channel for future private uploads. The server encrypts Google access and renews it automatically. Use the same browser through Google sign-in and allow both YouTube permissions.'
+    : ready?'Save one channel for future private uploads. The server encrypts Google access and renews it automatically. Allow both YouTube permissions during Google sign-in.'
     :'Server setup is incomplete. Temporary YouTube connections are still available below.';
 }
 const connectionNotes={
   session:'The sign-in cookie was missing or expired. Open the upload page directly in Chrome or Safari, allow cookies and finish sign-in in this browser within 10 minutes.',
-  tab:'Google returned in a different tab or browser. Open this page from Chrome or Safari’s address bar and complete sign-in in that tab.',
+  tab:'Google opened a different browser. Paste the recovery code you copied before sign-in, then tap Complete connection.',
+  receipt:'The browser dropped the Google return information. Start a new connection from the Chrome or Safari address bar and copy the recovery code before continuing.',
   state:'The sign-in tabs did not match. Close older sign-in tabs and start again in this one.',
   canceled:'Google did not complete consent. Select the account that manages your channel and allow both YouTube permissions.',
   grant:'The Google authorization code expired or was already used. Start a fresh sign-in here.',
@@ -306,6 +309,42 @@ function connectionNote(message='',ok=false){
   note.dataset.ok=String(ok);
   note.textContent=message;
 }
+function sharedProof(flowId,tabProof){
+  try{
+    const attempt=JSON.parse(localStorage.getItem(oauthStorageKey));
+    if(!attempt)return;
+    const matches=Boolean(flowId&&attempt.state===flowId||tabProof&&attempt.proof===tabProof);
+    if(matches||attempt.expires<=Date.now())localStorage.removeItem(oauthStorageKey);
+    if(matches&&attempt.expires>Date.now())return attempt.proof;
+  }catch{}
+}
+async function refreshSavedChannel(result,pending=false){
+  let issue=Object.hasOwn(connectionNotes,result)?connectionNotes[result]:null;
+  try{
+    const {ready,channel,outcome}=await serverRequest();
+    if(!result&&Object.hasOwn(connectionNotes,outcome))issue=connectionNotes[outcome];
+    if(!result&&outcome==='resume')issue=connectionNotes.receipt;
+    serverPanel(channel,ready);
+    $('yt-recover').hidden=!recoveryReceipt;
+    if(channel){
+      savedAccount={channel,saved:true,expires:Infinity};
+      accounts.set(channel.id,savedAccount);
+      if(!credentials||credentials.channel.id===channel.id){
+        credentials=savedAccount;
+        $('yt-mode').value='private';
+      }
+      showAccount();
+    }
+    if(issue)connectionNote(issue);
+    else if(channel)connectionNote(channel.title+' · Saved for private uploads',true);
+    else if((result||outcome)==='saved')connectionNote(connectionNotes.browser);
+    else if(pending)connectionNote('Sign-in returned without a saved channel. Start the connection again and copy the recovery code before continuing.');
+  }catch(error){
+    serverPanel(null);
+    $('yt-recover').hidden=!recoveryReceipt;
+    connectionNote(issue||connectionNotes.read);
+  }
+}
 async function restoreChannel(){
   let pending=false,proof;
   try{
@@ -318,52 +357,95 @@ async function restoreChannel(){
   let result=params.get('connection');
   const receipt=params.get('receipt');
   if(result||receipt)history.replaceState(null,'','#youtube');
+  const fromSameBrowser=sharedProof(params.get('flow'),proof);
+  let recoveryError;
   if(result==='resume'){
-    if(!proof||!receipt)result='tab';
+    recoveryReceipt=receipt;
+    const originalProof=fromSameBrowser||proof;
+    if(!receipt)result='receipt';
+    else if(!originalProof)result='tab';
     else{
       try{
-        const resumed=await serverRequest({action:'resume_oauth',proof,receipt});
+        const resumed=await serverRequest({action:'resume_oauth',proof:originalProof,receipt});
         result=resumed.outcome;
-      }catch{
+        recoveryReceipt=null;
+      }catch(error){
         result='tab';
+        recoveryError=error.message;
       }
     }
   }
-  let issue=Object.hasOwn(connectionNotes,result)?connectionNotes[result]:null;
-  try{
-    const {ready,channel,outcome}=await serverRequest();
-    if(!result&&Object.hasOwn(connectionNotes,outcome))issue=connectionNotes[outcome];
-    if(!result&&outcome==='resume')issue=connectionNotes.tab;
-    serverPanel(channel,ready);
-    if(channel){
-      savedAccount={channel,saved:true,expires:Infinity};
-      accounts.set(channel.id,savedAccount);
-      if(!credentials){credentials=savedAccount;$('yt-mode').value='private'}
-      showAccount();
-    }
-    if(issue)connectionNote(issue);
-    else if(channel)connectionNote(channel.title+' · Saved for private uploads',true);
-    else if((result||outcome)==='saved')connectionNote(connectionNotes.browser);
-    else if(pending)connectionNote('Sign-in returned without a saved channel. Open this site directly in Chrome or Safari and stay in that browser through consent.');
-  }catch(error){
-    serverPanel(null);
-    connectionNote(issue||connectionNotes.read);
-  }
+  await refreshSavedChannel(result,pending);
+  if(recoveryError)connectionNote(recoveryError);
   if(result)$('yt-persistent').scrollIntoView({block:'start'});
 }
 $('yt-save-channel').onclick=async()=>{
-  if(!confirm('Continue to Google to save a channel for private uploads? This reloads the page. Download any unsaved render first.'))return;
-  save();
   const button=$('yt-save-channel');
   button.disabled=true;
+  recoveryReceipt=null;
+  $('yt-recover').hidden=true;
+  $('yt-handoff').hidden=true;
+  $('yt-code-fallback').hidden=true;
+  $('yt-code-value').value='';
+  pendingGoogle=null;
   try{
     const {url,proof}=await serverRequest({action:'connect'});
-    try{
-      sessionStorage.setItem('yt-oauth-proof',proof);
-      sessionStorage.setItem('yt-consent-until',String(Date.now()+600000));
-    }catch{}
-    location.assign(url);
+    pendingGoogle={url,proof,expires:Date.now()+600000};
+    connectionNote();
+    $('yt-handoff').hidden=false;
   }catch(e){connectionNote(e.message)}
+  finally{button.disabled=false}
+};
+$('yt-copy-recovery').onclick=async()=>{
+  if(!pendingGoogle||pendingGoogle.expires<=Date.now()){
+    connectionNote('This recovery code expired. Tap Connect for private uploads to get a new code.');
+    return;
+  }
+  const code=recoveryPrefix+pendingGoogle.proof;
+  try{
+    await navigator.clipboard.writeText(code);
+    connectionNote('Recovery code copied. Paste it only on this site if Google opens a different browser.',true);
+  }catch{
+    const field=$('yt-code-value');
+    field.value=code;
+    $('yt-code-fallback').hidden=false;
+    field.focus();
+    field.select();
+    connectionNote('Copy the selected recovery code before continuing.');
+  }
+};
+$('yt-google-continue').onclick=()=>{
+  if(!pendingGoogle||pendingGoogle.expires<=Date.now()){
+    connectionNote('This sign-in expired. Tap Connect for private uploads to start again.');
+    return;
+  }
+  if(!confirm('Continue to Google? Download any unsaved render before leaving this page.'))return;
+  const {url,proof,expires}=pendingGoogle;
+  const state=new URL(url).searchParams.get('state');
+  save();
+  try{
+    sessionStorage.setItem('yt-oauth-proof',proof);
+    sessionStorage.setItem('yt-consent-until',String(expires));
+  }catch{}
+  try{localStorage.setItem(oauthStorageKey,JSON.stringify({state,proof,expires}))}catch{}
+  location.assign(url);
+};
+$('yt-recover').onsubmit=async event=>{
+  event.preventDefault();
+  const field=$('yt-recovery-code');
+  const code=field.value.trim();
+  if(!recoveryReceipt||!/^ytb1_[A-Za-z0-9_-]{100,1024}$/.test(code)){
+    connectionNote('Paste the recovery code copied from this site before Google sign-in.');
+    return;
+  }
+  const button=$('yt-complete-recovery');
+  button.disabled=true;
+  try{
+    const {outcome}=await serverRequest({action:'resume_oauth',proof:code.slice(recoveryPrefix.length),receipt:recoveryReceipt});
+    recoveryReceipt=null;
+    field.value='';
+    await refreshSavedChannel(outcome);
+  }catch(error){connectionNote(error.message)}
   finally{button.disabled=false}
 };
 $('yt-key').onclick=async()=>{
