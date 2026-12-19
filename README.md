@@ -91,6 +91,8 @@ The saved-channel path on [YouTube upload](https://html-to-mp4-pi.vercel.app/#yo
 4. Before selecting a file, choose **Connect for private uploads**. Sign in to the Google account controlling the intended channel, select the correct channel in Google, and grant both upload and read permissions. Confirm the displayed name, logo and channel ID. Reconnecting the same channel replaces its prior connection and invalidates older keys. Save any render before leaving for Google.
 5. Choose a file or arm the next render. Review the title, description, hashtags, tags and audience. The default audience is “No, it’s not made for kids”. Approve the upload once and keep the tab open. The upload panel updates every second and displays the confirmed visibility, video ID and Studio link after YouTube accepts the upload. Check Studio before retrying a lost response.
 
+To skip the Arm button for future renders, choose **Enable for future renders** on the YouTube upload page and approve once. The browser remembers permission for the saved channel. New renders use the current title, description, hashtags, tags and audience. Each upload is private. Choose Local draft to pause or **Turn off automatic uploads** to remove permission. Keep the tab open while files transfer.
+
 Google's External Testing mode typically expires refresh tokens for these scopes after seven days. For longer-lived use, switch the consent app to Production and complete Google verification where required. Google can still expire or revoke grants. Authorize again if prompted.
 
 ### Automating local renders

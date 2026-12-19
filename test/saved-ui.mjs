@@ -7,7 +7,7 @@ const mp4=process.argv[2];
 const bytes=mp4?readFileSync(mp4):Buffer.alloc(5000000,42),digest=createHash('sha256');
 try{
  const page=await browser.newPage({viewport:{width:375,height:800}});
- let ready=false,channel,outcome,offset=0,count=0,resumeCount=0,starts=0,uploadApprovalCount=0;
+ let ready=false,channel,outcome,offset=0,count=0,resumeCount=0,starts=0,uploadApprovalCount=0,persistentApprovals=0,mode="single";
  const proof='x'.repeat(128),flow='y'.repeat(43);
  const errors=[];
  page.on('pageerror',e=>errors.push(e.message));
@@ -17,6 +17,10 @@ try{
      assert.match(d.message(),/Visibility: private/);
      assert.match(d.message(),/Audience: Not made for kids/);
      uploadApprovalCount++;
+   }
+   if(d.message().startsWith('Enable automatic private uploads')){
+     assert.match(d.message(),/Mock channel/);
+     persistentApprovals++;
    }
    void d.accept();
  });
@@ -39,15 +43,20 @@ try{
      assert.ok(body.channelId||body.action==='chunk');
      if(body.action==='start'){
        starts++;
-       await new Promise(resolve=>setTimeout(resolve,2400));
+       if(mode==='single')await new Promise(resolve=>setTimeout(resolve,2400));
+       else await new Promise(resolve=>setTimeout(resolve,250));
        assert.equal(body.metadata.status.privacyStatus,'private');
        assert.equal(body.channelId,channel.id);
-       assert.equal(body.size,bytes.length);
+       assert.equal(body.size,mode==='single'?bytes.length:11);
        assert.equal(body.metadata.status.selfDeclaredMadeForKids,false);
-       return route.fulfill({json:{session:'mock',chunkSize:2097152}});
+       return route.fulfill({json:{session:mode==='single'?'mock':body.metadata.snippet.title,chunkSize:2097152}});
      }
      if(body.action==='disconnect'){channel=null;return route.fulfill({json:{ready}})}
      assert.equal(body.action,'chunk');
+     if(mode==='automatic'){
+       assert.equal(Buffer.from(body.data,'base64').toString(),'automatic!!');
+       return route.fulfill({json:{id:'auto-'+starts,status:{privacyStatus:'private'}}});
+     }
      assert.equal(body.offset,offset);
      const chunk=Buffer.from(body.data,'base64');
      digest.update(chunk);offset+=chunk.length;count++;
@@ -117,6 +126,35 @@ try{
  assert.equal(await page.locator('#yt-progress').getAttribute('value'),'100');
  assert.equal(digest.digest('hex'),createHash('sha256').update(bytes).digest('hex'));
  await page.evaluate(()=>location.hash='#youtube');
+ await page.locator('#yt-auto-enable').click();
+ assert.equal(persistentApprovals,1);
+ assert.ok(await page.locator('#yt-arm').isHidden());
+ await page.evaluate(()=>location.hash='#home');
+ await page.reload();
+ await page.locator('#yt-auto-render-state').filter({hasText:/Automatic uploads on for Mock channel/}).waitFor({timeout:5000});
+ mode='automatic';
+ const emit=async (...ids)=>page.evaluate(jobIds=>{
+   for(const id of jobIds)window.dispatchEvent(new CustomEvent('mp4-rendered',{
+     detail:{id,blob:new Blob(['automatic!!'],{type:'video/mp4'}),name:'test.mp4'}
+   }));
+ },ids);
+ await emit('render-1','render-1','render-2');
+ await page.getByText(/Video ID: auto-3/).waitFor({timeout:7000});
+ assert.equal(starts,3);
+ assert.equal(persistentApprovals,1);
+ await page.evaluate(()=>location.hash='#youtube');
+ await page.selectOption('#yt-mode','draft');
+ await page.evaluate(()=>location.hash='#home');
+ await page.reload();
+ await page.locator('#yt-auto-render-state').filter({hasText:/Select Private upload to resume/}).waitFor({timeout:5000});
+ await emit('render-draft');
+ await page.evaluate(()=>location.hash='#youtube');
+ await page.selectOption('#yt-mode','private');
+ await page.locator('#yt-auto-off').click();
+ await page.reload();
+ await page.locator('#yt-auto-enable').waitFor({timeout:5000});
+ await emit('render-after-revoke');
+ assert.equal(starts,3);
  await page.click('#yt-forget');
  await page.locator('#yt-forget').waitFor({state:'hidden',timeout:5000});
  // A fresh browser context has neither the original cookies nor either storage entry.
@@ -137,5 +175,5 @@ try{
  assert.equal(await returned.locator('#yt-recovery-code').inputValue(),'');
  await otherBrowser.close();
  assert.deepEqual(errors,[]);
- console.log('Mock upload passed, bytes',offset,'chunks',count,'SHA-256 matched. Mobile setup, saved channel restore, private lock and disconnect passed.');
+ console.log('Mock upload passed, bytes',offset,'chunks',count,'SHA-256 matched. One-time approval, reload, queue, duplicate render, draft and disable passed.');
 }finally{await browser.close()}

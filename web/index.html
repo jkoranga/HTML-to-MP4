@@ -146,6 +146,9 @@
   #yt-connection-note[data-ok="true"]{background:#ddf8ec;color:#125235}
   #yt-handoff,#yt-recover{display:grid;gap:.6rem}
   #yt-handoff input,#yt-recover input{width:100%;max-width:100%}
+  #yt-auto-panel{display:grid;gap:.6rem;padding:.85rem;border:1px solid var(--border);border-radius:.65rem}
+  #yt-auto-panel h3{margin:0;font-size:1rem}
+  #yt-auto-banner{display:grid;gap:.35rem;padding:.85rem;margin:0 0 .75rem;border:1px solid var(--border);border-radius:.65rem;overflow-wrap:anywhere}
   #yt-persistent h3{margin:0;font-size:1rem}
   #yt-persistent p,#yt-persistent small{line-height:1.5}
   #yt-persistent summary{font-weight:600}
@@ -274,11 +277,22 @@
         <button type="button" id="yt-arm" class="secondary">Arm upload after next render</button>
         <button type="button" id="yt-cancel" class="secondary" hidden>Cancel automation</button>
       </div>
-      <small>Approve the next render once. Its upload starts automatically with the approved settings when the MP4 is ready in this tab.</small>
+      <section id="yt-auto-panel" aria-labelledby="yt-auto-title" hidden>
+        <h3 id="yt-auto-title">Automatic private uploads</h3>
+        <p id="yt-auto-state" role="status"></p>
+        <div class="upload-buttons">
+          <button type="button" id="yt-auto-enable" class="secondary">Enable for future renders</button>
+          <button type="button" id="yt-auto-off" class="secondary" hidden>Turn off automatic uploads</button>
+        </div>
+      </section>
     </form>
     <p id="yt-status" role="status"></p>
   </section>
   <section id="converter-view" class="card" aria-label="Video converter">
+    <section id="yt-auto-banner" aria-label="Automatic private uploads" hidden>
+      <small id="yt-auto-render-state" role="status"></small>
+      <a href="#youtube">Manage automatic uploads</a>
+    </section>
     <form id="converter">
       <fieldset id="settings" disabled>
         <section class="panel" aria-labelledby="source-title">
