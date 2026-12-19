@@ -87,12 +87,30 @@ if(workerKey){
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:true},
     inputSchema:{file:z.string(),channelId:z.string().min(1),title:z.string().min(1).max(100),
       description:z.string().max(5000),tags:z.array(z.string()),hashtags:z.array(z.string()),
-      audience:z.enum(['kids','general'])}
-  },async({file,channelId,tags,hashtags,...fields})=>{
+      audience:z.enum(['kids','general']).default('general')}
+  },async({file,channelId,tags,hashtags,...fields},request)=>{
     const metadata=videoMetadata({...fields,mode:'private',tags:tags.join(','),hashtags:hashtags.join(' ')});
     const blob=await openAsBlob(await input(file,/\.mp4$/i),{type:'video/mp4'});
-    const result=await uploadPrivate({blob,metadata,channelId,key:workerKey});
-    return reply({...result,channelId,studio:'https://studio.youtube.com/video/'+encodeURIComponent(result.id)+'/edit'});
+    const progressToken=request._meta?.progressToken;
+    const started=Date.now();
+    let percent=0,lastReported=-1;
+    async function report(){
+      if(progressToken===undefined||percent<=lastReported)return;
+      lastReported=percent;
+      const seconds=Math.floor((Date.now()-started)/1000);
+      await request.sendNotification({method:'notifications/progress',params:{
+        progressToken,progress:percent,total:100,message:Math.floor(percent)+'% uploaded · '+seconds+' s elapsed'
+      }}).catch(()=>{});
+    }
+    await report();
+    const clock=progressToken===undefined?undefined:setInterval(()=>void report(),1000);
+    try{
+      const result=await uploadPrivate({blob,metadata,channelId,key:workerKey,onProgress:p=>{percent=p}});
+      percent=100;
+      await report();
+      return reply({...result,channelId,title:metadata.snippet.title,audience:fields.audience,
+        studio:'https://studio.youtube.com/video/'+encodeURIComponent(result.id)+'/edit'});
+    }finally{clearInterval(clock)}
   });
 }
 await server.connect(new StdioServerTransport());

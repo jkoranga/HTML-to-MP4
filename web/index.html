@@ -131,7 +131,16 @@
   #youtube{max-width:48rem;margin:auto;grid-template-columns:minmax(0,1fr)}
   #youtube form{gap:1rem} #youtube p{margin:0} #youtube textarea{min-height:6rem;width:100%;resize:vertical}
   #youtube .upload-buttons{display:flex;gap:.5rem;flex-wrap:wrap} #youtube .upload-buttons button{width:auto}
-  #youtube-output{overflow-wrap:anywhere} #youtube summary{cursor:pointer}
+  #youtube summary{cursor:pointer}
+  #yt-transfer{max-width:48rem;margin:0 auto 1rem;gap:.6rem;overflow-wrap:anywhere}
+  #yt-transfer p{margin:0;line-height:1.45}
+  #yt-transfer[data-state="success"]{border-inline-start:.25rem solid #17865a}
+  #yt-transfer[data-state="error"]{border-inline-start:.25rem solid #bd493f}
+  #yt-transfer-heading{display:flex;align-items:baseline;justify-content:space-between;gap:1rem}
+  #yt-elapsed,#yt-transfer-stats{font-variant-numeric:tabular-nums}
+  #yt-progress{display:block;width:100%;margin:.25rem 0}
+  #youtube-output{width:fit-content;margin:0;padding-inline:1rem}
+  @media(max-width:360px){#youtube-output{width:100%}}
   #yt-persistent{display:grid;gap:.7rem;border:1px solid var(--border);padding:1rem;border-radius:.8rem;overflow-wrap:anywhere;min-width:0}
   #yt-connection-note{padding:.75rem;border-radius:.5rem;background:#fff2d8;color:#713900;line-height:1.45}
   #yt-connection-note[data-ok="true"]{background:#ddf8ec;color:#125235}
@@ -166,6 +175,17 @@
   </div>
 </header>
 <main>
+  <section id="yt-transfer" class="panel" aria-labelledby="yt-transfer-title" hidden>
+    <div id="yt-transfer-heading">
+      <h2 id="yt-transfer-title" role="status">YouTube upload</h2>
+      <small id="yt-elapsed" aria-label="Elapsed upload time"></small>
+    </div>
+    <p id="yt-transfer-video"></p>
+    <progress id="yt-progress" max="100" value="0" aria-label="YouTube upload progress"></progress>
+    <small id="yt-transfer-stats"></small>
+    <p id="yt-transfer-result" role="status" hidden></p>
+    <a id="youtube-output" class="download" hidden target="_blank" rel="noopener">Open in YouTube Studio</a>
+  </section>
   <section id="preview" class="panel" hidden>
     <div class="panel-heading"><h2>Video preview</h2><button id="last-render" class="secondary" hidden>Play latest render</button></div>
     <div id="screen">
@@ -246,7 +266,7 @@
         <option value="unlisted">Unlisted upload</option><option value="public">Public / publish</option>
       </select><small>Local drafts save metadata on this device. Private uploads appear in YouTube Studio.</small></label>
       <label>Audience<select id="yt-audience" required>
-        <option value="">Select audience</option><option value="general">No, it’s not made for kids</option>
+        <option value="general" selected>No, it’s not made for kids</option>
         <option value="kids">Yes, it’s made for kids</option>
       </select></label>
       <div class="upload-buttons">
@@ -254,9 +274,9 @@
         <button type="button" id="yt-arm" class="secondary">Arm upload after next render</button>
         <button type="button" id="yt-cancel" class="secondary" hidden>Cancel automation</button>
       </div>
+      <small>Approve the next render once. Its upload starts automatically with the approved settings when the MP4 is ready in this tab.</small>
     </form>
-    <p id="yt-status" role="status"></p><progress id="yt-progress" max="100" value="0" hidden></progress>
-    <a id="youtube-output" hidden target="_blank" rel="noopener">Open in YouTube Studio</a>
+    <p id="yt-status" role="status"></p>
   </section>
   <section id="converter-view" class="card" aria-label="Video converter">
     <form id="converter">

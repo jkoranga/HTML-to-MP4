@@ -36,9 +36,10 @@ for(const name of fields){
   const node=$('yt-'+name);
   const previous=config()[name];
   if(typeof previous==='string')node.value=previous;
-  node.addEventListener('input',()=>{save();modeChanged()});
+  node.addEventListener('input',()=>{save();modeChanged();settingsChanged()});
 }
 if(!['private','draft','unlisted','public'].includes(value('mode')))$('yt-mode').value='private';
+if(!['general','kids'].includes(value('audience')))$('yt-audience').value='general';
 modeChanged();
 try{$('yt-client').value=localStorage.getItem(clientKey)||''}catch{}
 $('yt-setup').hidden=Boolean(hostedClient);
@@ -209,34 +210,93 @@ function applyMeta(data){
     else if(typeof data[name]==='string')$('yt-'+name).value=data[name];
   }
   save();
+  settingsChanged();
 }
-$('yt-options').onchange=()=>{if(value('options')){$('yt-title').value=value('options').slice(0,100);save()}};
+$('yt-options').onchange=()=>{
+  if(!value('options'))return;
+  $('yt-title').value=value('options').slice(0,100);
+  save();
+  settingsChanged();
+};
 $('yt-import').onchange=async event=>{
   try{const file=event.target.files[0];if(file&&file.size<=32000){applyMeta(parseMetadata(await file.text()));say('Metadata imported. Review the title and upload settings.')}else if(file)say('Use a metadata file of 32 KB or less.')}catch(error){say('Could not import metadata. '+error.message)}
 };
 function updateArmed(){$('yt-cancel').hidden=!armed}
-$('yt-cancel').onclick=()=>{armed=null;updateArmed();say('Automatic upload disarmed.')};
+function clearArmed(){
+  armed=null;
+  updateArmed();
+}
+function settingsChanged(){
+  if(!armed)return;
+  clearArmed();
+  say('Upload settings changed. Approve the next render again to use these settings.');
+}
+$('yt-cancel').onclick=()=>{clearArmed();say('Automatic upload disarmed.')};
+
+function uploadSummary(metadata,account){
+  const audience=metadata.status.selfDeclaredMadeForKids?'Made for kids':'Not made for kids';
+  return metadata.snippet.title+'\nChannel: '+account.channel.title+'\nVisibility: '+metadata.status.privacyStatus+'\nAudience: '+audience;
+}
 
 async function send(source,metadata,account){
   if(busy)return;
   busy=true;
-  const progress=$('yt-progress');
+  clearArmed();
+  const startedAt=performance.now();
+  const gauge=$('yt-progress');
+  const panel=$('yt-transfer');
+  const heading=$('yt-transfer-title');
+  const status=$('yt-transfer-result');
+  const link=$('youtube-output');
+  let percent=0;
+  const megabytes=bytes=>(bytes/1048576).toFixed(1)+' MiB';
+  function updateProgress(){
+    const seconds=Math.floor((performance.now()-startedAt)/1000);
+    const elapsed=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
+    $('yt-elapsed').textContent=elapsed+' elapsed';
+    gauge.value=percent;
+    $('yt-transfer-stats').textContent=Math.floor(percent)+'% · '+
+      megabytes(source.blob.size*percent/100)+' / '+megabytes(source.blob.size);
+  }
+  const onProgress=progress=>{if(Number.isFinite(progress))percent=Math.min(100,Math.max(percent,progress));};
   $('yt-submit').disabled=true;modeChanged();
-  $('youtube-output').hidden=true;
-  progress.hidden=false;progress.value=0;
-  say('Uploading '+source.name+' to '+account.channel.title+' as '+metadata.status.privacyStatus+'…');
-  try {
-    const options={blob:source.blob,metadata,onProgress:percent=>{progress.value=percent}};
+  panel.hidden=false;
+  panel.dataset.state='uploading';
+  heading.textContent='Uploading to YouTube';
+  $('yt-transfer-video').textContent=metadata.snippet.title+' · '+account.channel.title;
+  gauge.hidden=false;
+  status.hidden=true;
+  link.hidden=true;
+  link.removeAttribute('href');
+  say('');
+  updateProgress();
+  const clock=setInterval(updateProgress,1000);
+  panel.scrollIntoView({block:'nearest'});
+  try{
+    const options={blob:source.blob,metadata,onProgress};
     const result=account.saved
       ? await uploadPrivate({...options,channelId:account.channel.id})
       : await uploadVideo({...options,token:account.token});
-    progress.value=100;
+    percent=100;
+    updateProgress();
+    panel.dataset.state='success';
+    heading.textContent='Upload successful';
     const confirmed=result.status?.privacyStatus;
-    say('YouTube accepted the upload. '+(confirmed?'Reported visibility: '+confirmed+'.':'Check visibility in Studio.')+' Processing can take a few minutes.');
-    $('youtube-output').href='https://studio.youtube.com/video/'+encodeURIComponent(result.id)+'/edit';
-    $('youtube-output').hidden=false;
-  }catch(error){progress.hidden=true;say(error.message)}
-  finally{busy=false;$('yt-submit').disabled=false;modeChanged()}
+    status.textContent=(confirmed?'Visibility: '+confirmed+'. ':'Check visibility in Studio. ')+
+      'Video ID: '+result.id+'. YouTube may still be processing the video.';
+    status.hidden=false;
+    link.href='https://studio.youtube.com/video/'+encodeURIComponent(result.id)+'/edit';
+    link.hidden=false;
+  }catch(error){
+    updateProgress();
+    panel.dataset.state='error';
+    heading.textContent='Upload could not be confirmed';
+    status.textContent=error.message;
+    status.hidden=false;
+  }finally{
+    clearInterval(clock);
+    busy=false;$('yt-submit').disabled=false;modeChanged();
+  }
 }
 $('yt-form').onsubmit=event=>{
   event.preventDefault();save();
@@ -244,14 +304,14 @@ $('yt-form').onsubmit=event=>{
     if(value('mode')==='draft'){say('Draft saved on this device.');return}
     const account=active(),metadata=videoMetadata(values());
     if(!selected)throw Error('Choose an MP4 or use the latest render.');
-    if(!window.confirm('Upload to '+account.channel.title+' as '+metadata.status.privacyStatus+'?'))return;
+    if(!window.confirm('Upload '+selected.name+'?\n\n'+uploadSummary(metadata,account)))return;
     void send(selected,metadata,account);
   }catch(error){say(error.message)}
 };
 $('yt-arm').onclick=()=>{
   try{
     const account=active(),metadata=videoMetadata(values());
-    if(!window.confirm('Automatically upload the next completed render to '+account.channel.title+' as '+metadata.status.privacyStatus+'?'))return;
+    if(!window.confirm('Automatically upload the next completed render?\n\n'+uploadSummary(metadata,account)))return;
     armed={metadata,channelId:account.channel.id,account};updateArmed();
     say('Armed for the next completed render in this tab. Keep the tab open.');
   }catch(error){say(error.message)}

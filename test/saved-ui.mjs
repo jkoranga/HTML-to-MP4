@@ -7,11 +7,19 @@ const mp4=process.argv[2];
 const bytes=mp4?readFileSync(mp4):Buffer.alloc(5000000,42),digest=createHash('sha256');
 try{
  const page=await browser.newPage({viewport:{width:375,height:800}});
- let ready=false,channel,outcome,offset=0,count=0,resumeCount=0;
+ let ready=false,channel,outcome,offset=0,count=0,resumeCount=0,starts=0,uploadApprovalCount=0;
  const proof='x'.repeat(128),flow='y'.repeat(43);
  const errors=[];
  page.on('pageerror',e=>errors.push(e.message));
- page.on('dialog',d=>d.accept());
+ page.on('dialog',d=>{
+   if(d.message().startsWith('Automatically upload')){
+     assert.match(d.message(),/Mock channel/);
+     assert.match(d.message(),/Visibility: private/);
+     assert.match(d.message(),/Audience: Not made for kids/);
+     uploadApprovalCount++;
+   }
+   void d.accept();
+ });
  const mockRoute=async route=>{
    const req=route.request(),url=new URL(req.url());
    if(url.host!=='html-to-mp4-pi.vercel.app')return route.abort();
@@ -30,6 +38,8 @@ try{
      }
      assert.ok(body.channelId||body.action==='chunk');
      if(body.action==='start'){
+       starts++;
+       await new Promise(resolve=>setTimeout(resolve,2400));
        assert.equal(body.metadata.status.privacyStatus,'private');
        assert.equal(body.channelId,channel.id);
        assert.equal(body.size,bytes.length);
@@ -78,12 +88,35 @@ try{
  assert.equal(await page.inputValue('#yt-mode'),'private');
  assert.ok(await page.locator('#yt-mode option[value="public"]').isDisabled());
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
- await page.setInputFiles('#yt-file',{name:'test.mp4',mimeType:'video/mp4',buffer:bytes});
- await page.fill('#yt-title','Test video');
+ assert.equal(await page.inputValue('#yt-audience'),'general');
+ await page.selectOption('#yt-audience','kids');
+ await page.reload();
+ assert.equal(await page.inputValue('#yt-audience'),'kids');
+ await page.locator('#yt-key').waitFor();
  await page.selectOption('#yt-audience','general');
- await page.click('#yt-submit');
+ await page.fill('#yt-title','Test video');
+ await page.click('#yt-arm');
+ await page.fill('#yt-title','Test video updated');
+ assert.ok(await page.locator('#yt-cancel').isHidden());
+ await page.click('#yt-arm');
+ await page.setInputFiles('#yt-file',{name:'test.mp4',mimeType:'video/mp4',buffer:bytes});
+ await page.evaluate(()=>{
+   const video=document.querySelector('#yt-file').files[0];
+   location.hash='#home';
+   const render=new CustomEvent('mp4-rendered',{detail:{blob:video,name:'test.mp4'}});
+   window.dispatchEvent(render);
+   window.dispatchEvent(render);
+ });
+ await page.getByText('0:01 elapsed',{exact:true}).waitFor({timeout:5000});
+ assert.match(await page.innerText('#yt-transfer-stats'),/^0% · /);
  await page.locator('#youtube-output').waitFor({timeout:60000});
+ assert.match(await page.innerText('#yt-transfer-result'),/Visibility: private.*Video ID: fake/);
+ assert.match(await page.innerText('#yt-transfer-video'),/Test video updated · Mock channel/);
+ assert.equal(starts,1);
+ assert.equal(uploadApprovalCount,2);
+ assert.equal(await page.locator('#yt-progress').getAttribute('value'),'100');
  assert.equal(digest.digest('hex'),createHash('sha256').update(bytes).digest('hex'));
+ await page.evaluate(()=>location.hash='#youtube');
  await page.click('#yt-forget');
  await page.locator('#yt-forget').waitFor({state:'hidden',timeout:5000});
  // A fresh browser context has neither the original cookies nor either storage entry.

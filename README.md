@@ -89,7 +89,7 @@ The saved-channel path on [YouTube upload](https://html-to-mp4-pi.vercel.app/#yo
 2. Connect a private Vercel Blob store to Production with `BLOB_READ_WRITE_TOKEN`. Generate a random 32-byte hex `YOUTUBE_ENCRYPTION_KEY` once and keep it Sensitive in Production. Changing the key invalidates every connection and requires a plan to remove old encrypted records.
 3. Store the matching Google web client secret in `YOUTUBE_CLIENT_SECRET` as a Sensitive Production variable and redeploy. Never put credentials in the public web folder, MCP arguments, metadata, screenshots, or chat. This implementation is pinned to the production hostname and client ID.
 4. Before selecting a file, choose **Connect for private uploads**. Sign in to the Google account controlling the intended channel, select the correct channel in Google, and grant both upload and read permissions. Confirm the displayed name, logo and channel ID. Reconnecting the same channel replaces its prior connection and invalidates older keys. Save any render before leaving for Google.
-5. Choose a file or use the latest render. Check title, description, hashtags, tags and audience. Confirm the private upload or arm the next render once. Keep the tab open for browser transfers. A successful transfer returns a Studio link. Check Studio before retrying a lost response.
+5. Choose a file or arm the next render. Review the title, description, hashtags, tags and audience. The default audience is “No, it’s not made for kids”. Approve the upload once and keep the tab open. The upload panel updates every second and displays the confirmed visibility, video ID and Studio link after YouTube accepts the upload. Check Studio before retrying a lost response.
 
 Google's External Testing mode typically expires refresh tokens for these scopes after seven days. For longer-lived use, switch the consent app to Production and complete Google verification where required. Google can still expire or revoke grants. Authorize again if prompted.
 
@@ -99,7 +99,7 @@ In the saved-channel panel, **Copy automation key** is optional. Store the key a
 
 1. Call `saved_youtube_channel` to see the target. Review the channel and settings with the owner before upload.
 2. Render with `render_video` or place a finished MP4 inside the configured media directory.
-3. Call `upload_private_video` with the relative MP4 filename in `file`, the verified `channelId`, `title`, `description`, arrays `tags` and `hashtags`, and explicit `audience` of `general` or `kids`. Do not retry automatically on uncertainty. The public hosted MCP only prepares metadata and cannot use a saved connection.
+3. Call `upload_private_video` with the relative MP4 filename in `file`, the verified `channelId`, `title`, `description`, arrays `tags` and `hashtags`, and optional `audience` of `general` or `kids`. The default is `general`. Compatible MCP clients can request upload progress notifications. Do not retry automatically on uncertainty. The public hosted MCP only prepares metadata and cannot use a saved connection.
 
 The backend uses OAuth authorization code flow with PKCE and cookie-bound state. A private Blob holds one AES-256-GCM encrypted refresh credential and channel profile per connected channel. Browser sessions are Secure, HttpOnly cookies. Browser sessions and worker keys last up to 90 days. Disconnect to revoke Google access and delete the record. A worker key can read the bound channel and start private uploads, so treat it as a secret. Keys cannot create other keys or disconnect channels.
 

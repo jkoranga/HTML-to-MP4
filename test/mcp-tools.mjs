@@ -9,7 +9,7 @@ for(const key of ['','test-only']){
     const names=(await c.listTools()).tools.map(tool=>tool.name);
     assert.deepEqual(names,key?['render_video','saved_youtube_channel','upload_private_video']:['render_video']);
     if(key){
-      const response=await c.callTool({name:'upload_private_video',arguments:{file:'../README.md',title:'t',channelId:'fake',description:'',tags:[],hashtags:[],audience:'general'}});
+      const response=await c.callTool({name:'upload_private_video',arguments:{file:'../README.md',title:'t',channelId:'fake',description:'',tags:[],hashtags:[]}});
       assert.ok(response.isError);
       assert.match(response.content[0].text,/media folder/);
     }
