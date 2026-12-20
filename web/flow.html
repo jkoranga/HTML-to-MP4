@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Google Flow Assistant · HTML to MP4</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:680px;background:#f2f6fb;color:#142642;font:16px/1.5 system-ui;padding:20px}
+section,fieldset{border:0;margin:0;padding:0;min-width:0}section{background:white;padding:18px;border:1px solid #d7e3ef;border-radius:18px;margin:16px 0}
+h1,h2,p{margin:6px 0 12px}h1{font-size:1.7rem}h2{font-size:1.15rem}
+a{color:#174cb1}small{display:block;color:#51627b}button,.btn,select{display:inline-block;border:0;padding:12px 15px;background:#deecff;color:#153c85;font:inherit;font-weight:600;border-radius:10px;text-decoration:none;margin:4px 0;min-height:46px}
+button,.btn{cursor:pointer}.primary{background:#174dc1;color:white}button:disabled{opacity:.5}
+input,textarea,video,audio{width:100%;margin:6px 0 14px;font:inherit}textarea{border:1px solid #b3c4db;padding:10px;border-radius:10px}input[type=checkbox]{width:20px;height:20px;vertical-align:middle;margin:8px}
+video{max-height:44vh;background:#081525;border-radius:12px}#msg{position:sticky;bottom:6px;background:#132b50;color:white;border-radius:12px;padding:12px;overflow-wrap:anywhere}
+[hidden],#msg:empty{display:none}label{display:block;font-weight:600}
+</style>
+<a href="./">← HTML to MP4</a>
+<h1>Google Flow Assistant</h1>
+<small>Khoji Bachpan · Hindi Shorts · 9:16</small>
+<fieldset id="editor">
+<section>
+<h2>1 · Load your episode</h2>
+<label>Scene plan (shots.json)<input id="plan" type="file" accept=".json"></label>
+<label>Hindi narration (Abhi)<input id="voice" type="file" accept="audio/*,.wav,.mp3"></label>
+<audio id="listen" controls hidden></audio>
+<small>Use the timing plan paired with this recording. Keep original downloads and keep this tab open. Files stay in memory until you reload or close it.</small>
+<p id="summary"></p>
+<label><input id="checked" type="checkbox">I checked the latest channel crawl for similar stories.</label>
+</section>
+<section id="work" hidden>
+<h2>2 · Create in Google Flow</h2>
+<label>Scene <select id="scene"></select></label>
+<p id="line" lang="hi"></p>
+<small id="timing"></small>
+<textarea id="prompt" rows="6" readonly aria-label="Flow prompt"></textarea>
+<a hidden class="btn" id="start">Save starting frame</a>
+<button id="copy">Copy prompt</button>
+<a class="btn primary" href="https://flow.google.com/" target="_blank" rel="noopener noreferrer">Open Google Flow ↗</a>
+<p>Sign in directly with your AI Plus account. Select Veo 3.1, portrait and one output. Check credits before generating. Download the clip and return to this tab.</p>
+<label>Import scene clip<input id="clip" type="file" accept="video/*"></label>
+<video id="preview" controls playsinline hidden></video>
+<a class="btn" id="last" hidden>Save last frame</a>
+<button id="next">Next scene →</button>
+</section>
+<section>
+<h2>3 · Assemble locally</h2>
+<label><input id="captions" type="checkbox" checked>Burn in Hindi captions</label>
+<small>1080 × 1920 · 30 fps · Center crop · Narration only</small>
+<button id="render" class="primary" disabled>Export MP4</button>
+</section>
+</fieldset>
+<section id="result" hidden>
+<video id="movie" controls playsinline></video>
+<a id="save" class="btn primary" download="khoji.mp4">Save MP4</a>
+<p>Review the saved file. Verify @khojibachpan and choose Private before approving the upload.</p>
+<a href="./#youtube" target="_blank" rel="noopener">Open YouTube upload ↗</a>
+</section>
+<p id="msg" role="status"></p>
+<script type="module" src="./flow.mjs"></script>
+</html>
