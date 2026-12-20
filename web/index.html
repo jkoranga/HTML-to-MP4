@@ -267,6 +267,13 @@
       <label>Description<textarea id="yt-description" maxlength="5000"></textarea></label>
       <label>Hashtags<input id="yt-hashtags" placeholder="#HowThingsWork #Shorts"></label>
       <label>YouTube tags<input id="yt-tags" placeholder="engineering animation, how things work"></label>
+      <label>Related video ID (optional)<input id="yt-relatedVideo" placeholder="11-character YouTube video ID" maxlength="11">
+        <small>Adds a watch link to the description. The Shorts Related video control must be set in YouTube Studio.</small>
+      </label>
+      <div class="upload-buttons"><button id="yt-load-playlists" type="button" class="secondary">Load channel playlists</button></div>
+      <label>Add to playlist<select id="yt-playlist"><option value="">Do not add to a playlist</option></select>
+        <small>Requires a saved channel with YouTube playlist permission. Use Renew Google access above if needed.</small>
+      </label>
       <label>Thumbnail (optional)<input id="yt-thumbnail" type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png">
         <small>JPG or PNG, up to 2 MiB. It is attached automatically after the video upload.</small>
       </label>

@@ -34,7 +34,9 @@ export function videoMetadata(input) {
   if(tagLength>500) throw Error('YouTube tags exceed the 500-character limit, including separators and spaces.');
   const hashtags=[...new Set(input.hashtags.split(/[\s,]+/).filter(Boolean).map(tag=>tag.replace(/^#+/,'')).filter(tag=>/^[\p{L}\p{N}_]+$/u.test(tag)))];
   if(hashtags.length>60)throw Error('Use 60 hashtags or fewer.');
-  const description=[input.description.trim(),hashtags.map(tag=>'#'+tag).join(' ')].filter(Boolean).join('\n\n');
+  const related=String(input.relatedVideo||'').trim();
+  if(related&&!/^[-_A-Za-z0-9]{11}$/.test(related))throw Error('Enter an 11-character YouTube video ID for the related link.');
+  const description=[input.description.trim(),related?'Related video: https://www.youtube.com/watch?v='+related:'',hashtags.map(tag=>'#'+tag).join(' ')].filter(Boolean).join('\n\n');
   if(new TextEncoder().encode(description).length>5000||/[<>]/.test(description))
     throw Error('Shorten the description to 5,000 UTF-8 bytes or less, without angle brackets.');
   const bool=(value,fallback=true)=>value===undefined||value===''?fallback:value===true||value==='true';

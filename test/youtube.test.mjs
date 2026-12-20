@@ -37,6 +37,8 @@ function fixture(configured=true){
     if(u.pathname==='/revoke'){state.revoked=true;return new Response('')}
     if(u.pathname.endsWith('/channels'))return Response.json({items:[{id:state.id,snippet:{title:'Test channel'}}]});
     assert.equal(opts.headers.Authorization,'Bearer new-access');
+    if(u.pathname.endsWith('/playlists'))return Response.json({items:[{id:'playlist123',snippet:{channelId:state.id,title:'Engineering'}}]});
+    if(u.pathname.endsWith('/playlistItems'))return Response.json({id:'playlist-item-123'});
     if(u.pathname.endsWith('/videos')&&(!opts.method||opts.method==='GET'))
       return Response.json({items:[{snippet:{channelId:state.id}}]});
     if(u.pathname.includes('/thumbnails/set'))
@@ -139,6 +141,14 @@ test('saved browser can schedule and publish, worker key remains private only',a
   f.expectedMetadata=publicMetadata;
   assert.equal((await f.call({action:'start',channelId,size:3,metadata:publicMetadata},worker)).statusCode,403);
   assert.equal((await f.call({action:'start',channelId,size:3,metadata:publicMetadata},browser)).statusCode,200);
+});
+test('saved browser can list and add to its own playlist, worker cannot',async()=>{
+  const f=fixture(),{browser,worker}=await f.login();
+  const list=await f.call({action:'playlists'},browser);
+  assert.deepEqual(list.data.playlists,[{id:'playlist123',title:'Engineering'}]);
+  const added=await f.call({action:'add_to_playlist',playlistId:'playlist123',videoId:'video123456'},browser);
+  assert.equal(added.data.itemId,'playlist-item-123');
+  assert.equal((await f.call({action:'add_to_playlist',playlistId:'playlist123',videoId:'video123456'},worker)).statusCode,403);
 });
 test('isolate transfers and revoke both browser and worker access',async()=>{
   const f=fixture(),{worker,browser,channelId}=await f.login();

@@ -3,7 +3,7 @@ import {getChannel,parseMetadata,uploadThumbnail,uploadVideo,videoMetadata} from
 
 const $ = id => document.getElementById(id);
 const value = name => $('yt-'+name).value;
-const fields=['title','description','hashtags','tags','mode','publishAt','audience','categoryId','defaultLanguage','defaultAudioLanguage','containsSyntheticMedia','license','embeddable','publicStatsViewable'];
+const fields=['title','description','hashtags','tags','relatedVideo','mode','publishAt','audience','categoryId','defaultLanguage','defaultAudioLanguage','containsSyntheticMedia','license','embeddable','publicStatsViewable'];
 const draftKey='peeksembly-youtube-draft';
 const automaticKey='youtube-automatic-private-uploads';
 // OAuth web client IDs are public. Only use the shared client on its authorized origin.
@@ -11,7 +11,7 @@ const hostedClient = location.origin === 'https://html-to-mp4-pi.vercel.app'
   ? '106490166356-j2n7cuagea0hh431elgnn15tmde8qo1t.apps.googleusercontent.com'
   : '';
 const clientKey='peeksembly-google-client';
-const scope='https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly';
+const scope='https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/youtube';
 let credentials,selected,armed,busy=false,oauthRequest=0;
 const accounts=new Map();
 let googleScript, expiryTimer, connectionRestore;
@@ -181,7 +181,7 @@ $('yt-connect').onclick=async()=>{
         if(response.error){say(response.error_description||response.error);return}
         try{
           if(!google.accounts.oauth2.hasGrantedAllScopes(response,...scope.split(' ')))
-            throw Error('Grant both channel-read and video-upload permissions to continue.');
+            throw Error('Grant channel, upload and playlist permissions to continue.');
           const channel=await getChannel(response.access_token);
           if(attempt!==oauthRequest)return;
           if(savedAccount?.channel.id===channel.id)throw Error('This channel is already saved for private uploads.');
@@ -210,6 +210,19 @@ function select(file,name){
   $('yt-selected').textContent=name+' · '+(file.size/1048576).toFixed(1)+' MB';
 }
 let thumbnail;
+let playlistsEnabled=false;
+$('yt-load-playlists').onclick=async()=>{
+  const list=$('yt-playlist');
+  try{
+    const account=active();
+    if(!account.saved)throw Error('Use the saved channel to add to a playlist.');
+    if(!playlistsEnabled)throw Error('Renew Google access above and allow the new playlist permission.');
+    const {playlists}=await serverRequest({action:'playlists'});
+    list.replaceChildren(new Option('Do not add to a playlist',''));
+    for(const item of playlists)list.add(new Option(item.title,item.id));
+    say(playlists.length?'Choose a playlist.':'No playlists found for this channel.');
+  }catch(error){say(error.message)}
+};
 $('yt-thumbnail').onchange=event=>{
   try{
     const file=event.target.files[0];
@@ -308,6 +321,8 @@ function uploadSummary(metadata,account){
 
 async function send(source,metadata,account){
   if(busy)return;
+  const targetPlaylist=value('playlist');
+  const relatedVideo=value('relatedVideo');
   busy=true;
   clearArmed();
   const startedAt=performance.now();
@@ -350,6 +365,14 @@ async function send(source,metadata,account){
     panel.dataset.state='success';
     heading.textContent='Upload successful';
     const confirmed=result.status?.privacyStatus;
+    let playlistNote='';
+    if(targetPlaylist){
+      try{
+        if(!account.saved)throw Error('Choose the saved channel for playlists.');
+        await serverRequest({action:'add_to_playlist',playlistId:targetPlaylist,videoId:result.id});
+        playlistNote=' Added to playlist.';
+      }catch(error){playlistNote=' Playlist not added: '+error.message}
+    }
     let thumbnailNote='';
     let thumbnailToSend=thumbnail;
     if(!thumbnailToSend){
@@ -364,7 +387,8 @@ async function send(source,metadata,account){
     }
     status.textContent=(confirmed?'Visibility: '+confirmed+'. ':'Check visibility in Studio. ')+
       (metadata.status.publishAt?' Scheduled for '+new Date(metadata.status.publishAt).toLocaleString()+'. ':'')+
-      'Video ID: '+result.id+'. YouTube may still be processing the video.'+thumbnailNote;
+      'Video ID: '+result.id+'. YouTube may still be processing the video.'+playlistNote+thumbnailNote+
+      (relatedVideo?' Set the Shorts Related video control manually in Studio.':'');
     status.hidden=false;
     link.href='https://studio.youtube.com/video/'+encodeURIComponent(result.id)+'/edit';
     link.hidden=false;
@@ -491,7 +515,7 @@ function serverPanel(channel,ready=true){
   for(const id of ['yt-forget','yt-key','yt-key-note'])$(id).hidden=!channel;
   $('yt-server-state').textContent=channel
     ? channel.title+' · '+channel.id+' · Private uploads only. Disconnecting revokes saved access and worker keys.'
-    : ready?'Save one channel for future private uploads. The server encrypts Google access and renews it automatically. Allow both YouTube permissions during Google sign-in.'
+    : ready?'Save one channel for future uploads. The server encrypts Google access and renews it automatically. Allow channel, upload and playlist permissions during Google sign-in.'
     :'Server setup is incomplete. Temporary YouTube connections are still available below.';
 }
 const connectionNotes={
@@ -504,7 +528,7 @@ const connectionNotes={
   client:'Google rejected the OAuth client. The site owner must check the client ID and matching client secret in Vercel before you retry.',
   exchange:'The server could not exchange the Google authorization code. Check the Google web client settings and redirect URI.',
   offline:'Google did not grant offline access. Choose the correct channel and grant offline access when prompted.',
-  permissions:'Google did not grant both permissions. Select both YouTube permissions for viewing the channel and managing uploads.',
+  permissions:'Google did not grant all permissions. Select channel, upload and playlist permissions.',
   api_disabled:'Enable YouTube Data API v3 in the Google Cloud project that owns this web client.',
   quota:'The YouTube API quota is exhausted. Wait for the quota to reset before reconnecting.',
   no_channel:'Google returned no YouTube channel. Choose the Google account or Brand Account that manages your channel.',
@@ -533,7 +557,8 @@ function sharedProof(flowId,tabProof){
 async function refreshSavedChannel(result,pending=false){
   let issue=Object.hasOwn(connectionNotes,result)?connectionNotes[result]:null;
   try{
-    const {ready,channel,outcome}=await serverRequest();
+    const {ready,channel,outcome,playlistsEnabled:playlistGrant}=await serverRequest();
+    playlistsEnabled=Boolean(playlistGrant);
     if(!result&&Object.hasOwn(connectionNotes,outcome))issue=connectionNotes[outcome];
     if(!result&&outcome==='resume')issue=connectionNotes.receipt;
     serverPanel(channel,ready);
