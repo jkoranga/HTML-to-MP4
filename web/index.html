@@ -140,6 +140,7 @@
   #yt-elapsed,#yt-transfer-stats{font-variant-numeric:tabular-nums}
   #yt-progress{display:block;width:100%;margin:.25rem 0}
   #youtube-output{width:fit-content;margin:0;padding-inline:1rem}
+  #youtube-receipt{width:fit-content;margin:0;padding-inline:1rem}
   @media(max-width:360px){#youtube-output{width:100%}}
   #yt-persistent{display:grid;gap:.7rem;border:1px solid var(--border);padding:1rem;border-radius:.8rem;overflow-wrap:anywhere;min-width:0}
   #yt-connection-note{padding:.75rem;border-radius:.5rem;background:#fff2d8;color:#713900;line-height:1.45}
@@ -191,6 +192,7 @@
     <small id="yt-transfer-stats"></small>
     <p id="yt-transfer-result" role="status" hidden></p>
     <a id="youtube-output" class="download" hidden target="_blank" rel="noopener">Open in YouTube Studio</a>
+    <a id="youtube-receipt" class="download secondary" hidden download="YouTube-Receipt.json">Download YouTube receipt</a>
   </section>
   <section id="preview" class="panel" hidden>
     <div class="panel-heading"><h2>Video preview</h2><button id="last-render" class="secondary" hidden>Play latest render</button></div>
@@ -261,6 +263,8 @@
       <label>MP4 file<input id="yt-file" type="file" accept=".mp4,video/mp4"></label>
       <button id="yt-render" type="button" class="secondary" hidden>Use latest render</button>
       <small id="yt-selected">Select an MP4 or use your latest render.</small>
+      <label>Episode ID (optional)<input id="yt-episodeId" maxlength="120" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,119}" placeholder="Auto-generated from the MP4 SHA-256 hash">
+        <small>Used to prevent the same episode from being uploaded twice.</small></label>
       <label>Import video metadata<input id="yt-import" type="file" accept=".txt,.json,text/plain,application/json"></label>
       <label>Alternate titles<select id="yt-options"><option value="">Choose an imported title</option></select></label>
       <label>Title<input id="yt-title" maxlength="100" required></label>

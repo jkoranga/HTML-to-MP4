@@ -11,8 +11,8 @@ export async function serverRequest(body,key){
   return result;
 }
 
-export async function uploadPrivate({blob,metadata,channelId,key,onProgress=()=>{}}){
-  const {session,chunkSize}=await serverRequest({action:'start',channelId,metadata,size:blob.size},key);
+export async function uploadPrivate({blob,metadata,channelId,episodeId,contentHash,key,onProgress=()=>{}}){
+  const {session,chunkSize}=await serverRequest({action:'start',channelId,metadata,size:blob.size,episodeId,contentHash},key);
   let offset=0;
   while(offset<blob.size){
     const bytes=new Uint8Array(await blob.slice(offset,offset+chunkSize).arrayBuffer());

@@ -3,9 +3,10 @@ import {getChannel,parseMetadata,uploadThumbnail,uploadVideo,videoMetadata} from
 
 const $ = id => document.getElementById(id);
 const value = name => $('yt-'+name).value;
-const fields=['title','description','hashtags','tags','relatedVideo','mode','publishAt','audience','categoryId','defaultLanguage','defaultAudioLanguage','containsSyntheticMedia','license','embeddable','publicStatsViewable'];
+const fields=['title','description','hashtags','tags','relatedVideo','episodeId','mode','publishAt','audience','categoryId','defaultLanguage','defaultAudioLanguage','containsSyntheticMedia','license','embeddable','publicStatsViewable'];
 const draftKey='peeksembly-youtube-draft';
 const automaticKey='youtube-automatic-private-uploads';
+const receiptsKey='peeksembly-youtube-receipts';
 // OAuth web client IDs are public. Only use the shared client on its authorized origin.
 const hostedClient = location.origin === 'https://html-to-mp4-pi.vercel.app'
   ? '106490166356-j2n7cuagea0hh431elgnn15tmde8qo1t.apps.googleusercontent.com'
@@ -19,6 +20,44 @@ const autoQueue=[];
 const seenRenders=new Set();
 const download=$('download');
 const say=text=>{$('yt-status').textContent=text};
+async function sha256Blob(blob){
+  const bytes=await blob.arrayBuffer();
+  const digest=await crypto.subtle.digest('SHA-256',bytes);
+  return [...new Uint8Array(digest)].map(byte=>byte.toString(16).padStart(2,'0')).join('');
+}
+function episodeIdValid(id){return /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(id)}
+function readReceipts(){
+  try{const data=JSON.parse(localStorage.getItem(receiptsKey)||'[]');return Array.isArray(data)?data.slice(-500):[]}catch{return []}
+}
+function writeReceipt(receipt){
+  try{
+    const records=readReceipts().filter(item=>item.episodeId!==receipt.episodeId&&item.contentHash!==receipt.contentHash);
+    records.push(receipt);
+    localStorage.setItem(receiptsKey,JSON.stringify(records.slice(-500)));
+  }catch{}
+}
+function duplicateLocal(channelId,episodeId,contentHash,title){
+  const normalized=String(title||'').trim().toLocaleLowerCase().replace(/\s+/g,' ');
+  return readReceipts().find(item=>item.channelId===channelId &&
+    (item.episodeId===episodeId||item.contentHash===contentHash||
+      String(item.title||'').trim().toLocaleLowerCase().replace(/\s+/g,' ')===normalized));
+}
+function receiptFor(result,metadata,account,episodeId,contentHash,size){
+  return result.receipt||{receiptVersion:1,episodeId,contentHash,size,channelId:account.channel.id,
+    channelTitle:account.channel.title,title:metadata.snippet.title,description:metadata.snippet.description,
+    tags:metadata.snippet.tags,visibility:result.status?.privacyStatus||metadata.status.privacyStatus,
+    audience:metadata.status.selfDeclaredMadeForKids?'kids':'general',uploadedAt:new Date().toISOString(),
+    videoId:result.id,studioUrl:'https://studio.youtube.com/video/'+encodeURIComponent(result.id)+'/edit'};
+}
+function offerReceipt(receipt){
+  writeReceipt(receipt);
+  const link=$('youtube-receipt');
+  try{
+    if(link.dataset.url)URL.revokeObjectURL(link.dataset.url);
+    const url=URL.createObjectURL(new Blob([JSON.stringify(receipt,null,2)+'\n'],{type:'application/json'}));
+    link.dataset.url=url;link.href=url;link.hidden=false;
+  }catch{}
+}
 const config=()=>{
   try{return JSON.parse(localStorage.getItem(draftKey))||{}}catch{return {}}
 };
@@ -319,7 +358,7 @@ function uploadSummary(metadata,account){
     (metadata.status.publishAt?'\nPublishes: '+new Date(metadata.status.publishAt).toLocaleString():'');
 }
 
-async function send(source,metadata,account){
+async function send(source,metadata,account,requestedEpisodeId=''){
   if(busy)return;
   const targetPlaylist=value('playlist');
   const relatedVideo=value('relatedVideo');
@@ -331,6 +370,7 @@ async function send(source,metadata,account){
   const heading=$('yt-transfer-title');
   const status=$('yt-transfer-result');
   const link=$('youtube-output');
+  const receiptLink=$('youtube-receipt');
   let percent=0;
   const megabytes=bytes=>(bytes/1048576).toFixed(1)+' MiB';
   function updateProgress(){
@@ -351,12 +391,31 @@ async function send(source,metadata,account){
   status.hidden=true;
   link.hidden=true;
   link.removeAttribute('href');
+  receiptLink.hidden=true;
+  receiptLink.removeAttribute('href');
   say('');
   updateProgress();
   const clock=setInterval(updateProgress,1000);
   panel.scrollIntoView({block:'nearest'});
   try{
-    const options={blob:source.blob,metadata,onProgress};
+    heading.textContent='Checking for duplicate upload';
+    $('yt-transfer-video').textContent='Calculating SHA-256 · '+metadata.snippet.title+' · '+account.channel.title;
+    say('Calculating the MP4 SHA-256 hash and checking the episode manifest…');
+    const contentHash=await sha256Blob(source.blob);
+    let episodeId=String(requestedEpisodeId||'').trim();
+    if(!episodeId){episodeId='ep-'+contentHash.slice(0,16);$('yt-episodeId').value=episodeId;save()}
+    if(!episodeIdValid(episodeId))throw Object.assign(Error('Episode ID must use letters, numbers, dots, dashes or underscores.'),{duplicate:true});
+    const local=duplicateLocal(account.channel.id,episodeId,contentHash,metadata.snippet.title);
+    if(local)throw Object.assign(Error('Duplicate upload blocked. Matching episode ID, MP4 hash, or title already exists: '+(local.videoId||local.title)),{duplicate:true});
+    if(account.saved){
+      const remote=await serverRequest({action:'check_duplicate',channelId:account.channel.id,episodeId,contentHash,metadata});
+      if(remote.duplicate)throw Object.assign(Error('Duplicate upload blocked. Matching episode ID, MP4 hash, or title already exists: '+
+        remote.matches.map(item=>item.videoId||item.title).join(', ')),{duplicate:true});
+    }
+    const options={blob:source.blob,metadata,onProgress,episodeId,contentHash};
+    heading.textContent='Uploading to YouTube';
+    $('yt-transfer-video').textContent=metadata.snippet.title+' · '+account.channel.title;
+    say('No duplicate found. Uploading as '+metadata.status.privacyStatus+'…');
     const result=account.saved
       ? await uploadPrivate({...options,channelId:account.channel.id})
       : await uploadVideo({...options,token:account.token});
@@ -365,6 +424,8 @@ async function send(source,metadata,account){
     panel.dataset.state='success';
     heading.textContent='Upload successful';
     const confirmed=result.status?.privacyStatus;
+    const receipt=receiptFor(result,metadata,account,episodeId,contentHash,source.blob.size);
+    offerReceipt(receipt);
     let playlistNote='';
     if(targetPlaylist){
       try{
@@ -387,7 +448,8 @@ async function send(source,metadata,account){
     }
     status.textContent=(confirmed?'Visibility: '+confirmed+'. ':'Check visibility in Studio. ')+
       (metadata.status.publishAt?' Scheduled for '+new Date(metadata.status.publishAt).toLocaleString()+'. ':'')+
-      'Video ID: '+result.id+'. YouTube may still be processing the video.'+playlistNote+thumbnailNote+
+      'Video ID: '+result.id+'. Episode ID: '+episodeId+'. SHA-256: '+contentHash+'. YouTube may still be processing the video.'+playlistNote+thumbnailNote+
+      (result.receiptSaved===false?' Receipt manifest warning: upload succeeded, but the server could not save its manifest. Do not retry without checking Studio.':'')+
       (relatedVideo?' Set the Shorts Related video control manually in Studio.':'');
     status.hidden=false;
     link.href='https://studio.youtube.com/video/'+encodeURIComponent(result.id)+'/edit';
@@ -395,7 +457,7 @@ async function send(source,metadata,account){
   }catch(error){
     updateProgress();
     panel.dataset.state='error';
-    heading.textContent='Upload could not be confirmed';
+    heading.textContent=error.duplicate?'Duplicate upload blocked':'Upload could not be confirmed';
     status.textContent=error.message;
     status.hidden=false;
   }finally{
@@ -408,17 +470,17 @@ $('yt-form').onsubmit=event=>{
   event.preventDefault();save();
   try {
     if(value('mode')==='draft'){say('Draft saved on this device.');return}
-    const account=active(),metadata=videoMetadata(values());
+    const settings=values(),account=active(),metadata=videoMetadata(settings);
     if(!selected)throw Error('Choose an MP4 or use the latest render.');
     if(!window.confirm('Upload '+selected.name+'?\n\n'+uploadSummary(metadata,account)))return;
-    void send(selected,metadata,account);
+    void send(selected,metadata,account,settings.episodeId);
   }catch(error){say(error.message)}
 };
 $('yt-arm').onclick=()=>{
   try{
-    const account=active(),metadata=videoMetadata(values());
+    const settings=values(),account=active(),metadata=videoMetadata(settings);
     if(!window.confirm('Automatically upload the next completed render?\n\n'+uploadSummary(metadata,account)))return;
-    armed={metadata,channelId:account.channel.id,account};updateArmed();
+    armed={metadata,episodeId:settings.episodeId,channelId:account.channel.id,account};updateArmed();
     say('Armed for the next completed render in this tab. Keep the tab open.');
   }catch(error){say(error.message)}
 };
@@ -469,7 +531,7 @@ async function uploadNextAutomaticRender(){
   const job=autoQueue.shift();
   updateAutomaticPanel();
   if(job.grant!==permission.grant)return uploadNextAutomaticRender();
-  await send(job.source,job.metadata,account);
+  await send(job.source,job.metadata,account,job.episodeId);
 }
 window.addEventListener('mp4-rendered',async event=>{
   const job=armed;
@@ -482,7 +544,7 @@ window.addEventListener('mp4-rendered',async event=>{
       const account=active();
       if(account!==job.account||account.channel.id!==job.channelId)throw Error('The connected channel changed. Review the video before uploading.');
       if(busy)throw Error('Another upload is active. Upload this video after it completes.');
-      void send(selected,job.metadata,account);
+      void send(selected,job.metadata,account,job.episodeId);
     }catch(error){say(error.message)}
     return;
   }
@@ -499,7 +561,9 @@ window.addEventListener('mp4-rendered',async event=>{
   try{
     const metadata=videoMetadata({...values(),mode:'private'});
     select(blob,name);
-    autoQueue.push({source:selected,metadata,grant:permission.grant});
+    // Automatic renders must derive a fresh episode ID from each MP4 hash;
+    // otherwise a previous manual upload's auto-generated ID would block all later renders.
+    autoQueue.push({source:selected,metadata,episodeId:'',grant:permission.grant});
     updateAutomaticPanel();
     void uploadNextAutomaticRender();
   }catch(error){automaticNotice('MP4 ready. Automatic upload skipped. '+error.message)}

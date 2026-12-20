@@ -6,6 +6,9 @@ import { realpath, copyFile, constants, stat } from 'node:fs/promises';
 import { resolve, relative, isAbsolute, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openAsBlob } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { createHash } from 'node:crypto';
 import { uploadPrivate,serverRequest } from '../web/private-upload.mjs';
 import { videoMetadata } from '../web/youtube-data.mjs';
 import { randomUUID } from 'node:crypto';
@@ -68,6 +71,11 @@ async function render({ html, audio, resolution, fps, aspectRatio }) {
     return {content:[{type:'text',text:output}]};
   } finally { await browser.close(); }
 }
+async function sha256Blob(blob){
+  const hash=createHash('sha256');
+  for await(const chunk of blob.stream())hash.update(chunk);
+  return hash.digest('hex');
+}
 server.registerTool('render_video',{
   description:'Render one trusted, standalone Studio HTML animation and optional local narration into a new MP4 in the configured media directory. Supply relative paths. Captions must be drawn in Canvas.',
   inputSchema:{html:z.string(),audio:z.string().optional(),resolution:z.enum(['480','720','1080']).default('1080'),fps:z.enum(['30','60']).default('30'),aspectRatio:z.enum(['auto','9:16','16:9']).default('9:16')}
@@ -85,12 +93,15 @@ if(workerKey){
   server.registerTool('upload_private_video',{
     description:'After explicit user approval of the channel, video, title, description, tags and audience, upload a local MP4 as private. Use saved_youtube_channel first. Never retry an uncertain result without checking Studio.',
     annotations:{readOnlyHint:false,destructiveHint:false,idempotentHint:false,openWorldHint:true},
-    inputSchema:{file:z.string(),channelId:z.string().min(1),title:z.string().min(1).max(100),
+    inputSchema:{file:z.string(),channelId:z.string().min(1),episodeId:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/),
+      title:z.string().min(1).max(100),
       description:z.string().max(5000),tags:z.array(z.string()),hashtags:z.array(z.string()),
       audience:z.enum(['kids','general']).default('general')}
   },async({file,channelId,tags,hashtags,...fields},request)=>{
     const metadata=videoMetadata({...fields,mode:'private',tags:tags.join(','),hashtags:hashtags.join(' ')});
-    const blob=await openAsBlob(await input(file,/\.mp4$/i),{type:'video/mp4'});
+    const source=await input(file,/\.mp4$/i);
+    const blob=await openAsBlob(source,{type:'video/mp4'});
+    const contentHash=await sha256Blob(blob);
     const progressToken=request._meta?.progressToken;
     const started=Date.now();
     let percent=0,lastReported=-1;
@@ -105,11 +116,16 @@ if(workerKey){
     await report();
     const clock=progressToken===undefined?undefined:setInterval(()=>void report(),1000);
     try{
-      const result=await uploadPrivate({blob,metadata,channelId,key:workerKey,onProgress:p=>{percent=p}});
+      const result=await uploadPrivate({blob,metadata,channelId,episodeId:fields.episodeId,contentHash,key:workerKey,onProgress:p=>{percent=p}});
       percent=100;
       await report();
-      return reply({...result,channelId,title:metadata.snippet.title,audience:fields.audience,
-        studio:'https://studio.youtube.com/video/'+encodeURIComponent(result.id)+'/edit'});
+      const receipt={...result.receipt,channelId,title:metadata.snippet.title,audience:fields.audience,
+        studio:result.receipt?.studioUrl||'https://studio.youtube.com/video/'+encodeURIComponent(result.id)+'/edit'};
+      const receiptPath=resolve(dirname(source),'YouTube-Receipt.json');
+      let receiptFileWarning='';
+      try{await writeFile(receiptPath,JSON.stringify(receipt,null,2)+'\n',{flag:'w'});}
+      catch(error){receiptFileWarning=' Upload confirmed, but YouTube-Receipt.json could not be written: '+error.message}
+      return reply({...result,receipt,receiptPath,receiptFileWarning});
     }finally{clearInterval(clock)}
   });
 }

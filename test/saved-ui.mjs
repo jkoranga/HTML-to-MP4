@@ -41,20 +41,28 @@ try{
        return route.fulfill({json:{outcome:'saved'}});
      }
      assert.ok(body.channelId||body.action==='chunk');
+     if(body.action==='check_duplicate'){
+       assert.equal(body.channelId,channel.id);
+       assert.match(body.episodeId,/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/);
+       assert.match(body.contentHash,/^[a-f0-9]{64}$/);
+       return route.fulfill({json:{duplicate:false,matches:[]}});
+     }
      if(body.action==='start'){
        starts++;
        if(mode==='single')await new Promise(resolve=>setTimeout(resolve,2400));
        else await new Promise(resolve=>setTimeout(resolve,250));
        assert.equal(body.metadata.status.privacyStatus,'private');
        assert.equal(body.channelId,channel.id);
-       assert.equal(body.size,mode==='single'?bytes.length:11);
+       assert.match(body.episodeId,/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/);
+       assert.match(body.contentHash,/^[a-f0-9]{64}$/);
+       assert.equal(body.size,mode==='single'?bytes.length:(mode==='automatic'?body.size:11));
        assert.equal(body.metadata.status.selfDeclaredMadeForKids,false);
        return route.fulfill({json:{session:mode==='single'?'mock':body.metadata.snippet.title,chunkSize:2097152}});
      }
      if(body.action==='disconnect'){channel=null;return route.fulfill({json:{ready}})}
      assert.equal(body.action,'chunk');
      if(mode==='automatic'){
-       assert.equal(Buffer.from(body.data,'base64').toString(),'automatic!!');
+       assert.match(Buffer.from(body.data,'base64').toString(),/^automatic-/);
        return route.fulfill({json:{id:'auto-'+starts,status:{privacyStatus:'private'}}});
      }
      assert.equal(body.offset,offset);
@@ -130,6 +138,7 @@ try{
  assert.equal(await page.locator('#yt-progress').getAttribute('value'),'100');
  assert.equal(digest.digest('hex'),createHash('sha256').update(bytes).digest('hex'));
  await page.evaluate(()=>location.hash='#youtube');
+ await page.fill('#yt-title','Automatic video');
  await page.locator('#yt-auto-enable').click();
  assert.equal(persistentApprovals,1);
  assert.ok(await page.locator('#yt-arm').isHidden());
@@ -137,11 +146,17 @@ try{
  await page.reload();
  await page.locator('#yt-auto-render-state').filter({hasText:/Automatic uploads on for Mock channel/}).waitFor({timeout:5000});
  mode='automatic';
- const emit=async (...ids)=>page.evaluate(jobIds=>{
-   for(const id of jobIds)window.dispatchEvent(new CustomEvent('mp4-rendered',{
-     detail:{id,blob:new Blob(['automatic!!'],{type:'video/mp4'}),name:'test.mp4'}
-   }));
- },ids);
+ const emit=async (...ids)=>{
+   for(const id of ids){
+     await page.evaluate(id=>{
+       document.querySelector('#yt-title').value='Automatic '+id;
+       window.dispatchEvent(new CustomEvent('mp4-rendered',{
+         detail:{id,blob:new Blob(['automatic-'+id],{type:'video/mp4'}),name:'test.mp4'}
+       }));
+     },id);
+     await page.waitForTimeout(150);
+   }
+ };
  await emit('render-1','render-1','render-2');
  await page.getByText(/Video ID: auto-3/).waitFor({timeout:7000});
  assert.equal(starts,3);

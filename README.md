@@ -81,6 +81,14 @@ YouTube may restrict videos from unaudited API projects to Private, including re
 
 The existing Streamable HTTP endpoint exposes `prepare_youtube_upload`. Request a recommended title first, up to two alternates, a description, hashtags and tags. It returns a browser link that fills metadata. Use public-safe text because the link contains it. Sign-in, file selection and upload approval remain on the upload page. Refresh or reconnect the MCP client if its cached tool list predates the update.
 
+### Duplicate protection and receipts
+
+Every upload now has an episode manifest. Before an upload starts, the client calculates the MP4 SHA-256 hash and assigns an episode ID (by default `ep-<first-16-hash-characters>`). Saved-channel uploads send the episode ID and hash to the server. The server compares them with the channel's private manifest and blocks a matching episode ID, MP4 hash, or normalized title with HTTP 409. The browser also checks its local receipt registry before temporary or saved uploads.
+
+After YouTube confirms the final chunk, the server appends a non-secret receipt to the channel manifest. The browser offers `YouTube-Receipt.json` for download and keeps a bounded local receipt registry. The local MCP worker writes `YouTube-Receipt.json` beside the uploaded MP4. A receipt contains the episode ID, SHA-256 hash, title, channel ID, visibility, audience, upload timestamp, video ID, and Studio URL; it never contains OAuth credentials or worker keys.
+
+Duplicate checks are deliberately non-idempotent: if a transfer times out, check YouTube Studio and the receipt manifest before retrying. A temporary browser connection can only compare against receipts stored in that browser; saved-channel uploads use the server-side manifest.
+
 ## Persistent private uploads
 
 The saved-channel path on [YouTube upload](https://html-to-mp4-pi.vercel.app/#youtube) uses the Vercel function at `/api/youtube`. The earlier temporary connection still works separately. In the saved channel's browser, you can choose Private, Unlisted, Publish now, or Schedule public release. Automation worker keys continue to accept **private uploads only**, so an existing key cannot publish a video. A private video is visible in Studio and can be edited there. It is not a native Studio draft.
@@ -103,7 +111,7 @@ In the saved-channel panel, **Copy automation key** is optional. Store the key a
 
 1. Call `saved_youtube_channel` to see the target. Review the channel and settings with the owner before upload.
 2. Render with `render_video` or place a finished MP4 inside the configured media directory.
-3. Call `upload_private_video` with the relative MP4 filename in `file`, the verified `channelId`, `title`, `description`, arrays `tags` and `hashtags`, and optional `audience` of `general` or `kids`. The default is `general`. Compatible MCP clients can request upload progress notifications. Do not retry automatically on uncertainty. The public hosted MCP only prepares metadata and cannot use a saved connection.
+3. Call `upload_private_video` with the relative MP4 filename in `file`, a stable `episodeId`, the verified `channelId`, `title`, `description`, arrays `tags` and `hashtags`, and optional `audience` of `general` or `kids`. The default is `general`. The worker calculates the MP4 SHA-256 before upload. Compatible MCP clients can request upload progress notifications. Do not retry automatically on uncertainty. The public hosted MCP only prepares metadata and cannot use a saved connection.
 
 The backend uses OAuth authorization code flow with PKCE and cookie-bound state. A private Blob holds one AES-256-GCM encrypted refresh credential and channel profile per connected channel. Browser sessions are Secure, HttpOnly cookies. Browser sessions and worker keys last up to 90 days. Disconnect to revoke Google access and delete the record. A worker key can read the bound channel and start private uploads, so treat it as a secret. Keys cannot create other keys or disconnect channels.
 

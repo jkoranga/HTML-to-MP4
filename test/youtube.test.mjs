@@ -7,6 +7,7 @@ import {videoMetadata} from '../web/youtube-data.mjs';
 
 const host='html-to-mp4-pi.vercel.app', origin='https://'+host;
 const metadata=videoMetadata({title:'Impact',mode:'private',audience:'general',description:'Test',hashtags:'#Test',tags:'one, two'});
+const episode={episodeId:'episode-1',contentHash:'a'.repeat(64)};
 function fixture(configured=true){
   const store=new Map(), writes=[], env=configured?{
     YOUTUBE_CLIENT_SECRET:'test-secret',YOUTUBE_ENCRYPTION_KEY:randomBytes(32).toString('hex'),BLOB_READ_WRITE_TOKEN:'test'
@@ -104,7 +105,7 @@ test('fresh token, encrypted storage and 2 MiB transfer across cold starts',asyn
     return Response.json(r.data,{status:r.statusCode});
   });
   const bytes=randomBytes(2097162);
-  const result=await uploadPrivate({key,channelId,metadata,blob:new Blob([bytes])});
+  const result=await uploadPrivate({key,channelId,metadata,blob:new Blob([bytes]),...episode});
   assert.equal(result.id,'abc');
   assert.equal(f.refreshes,1);
   assert.deepEqual(Buffer.concat(f.writes),bytes);
@@ -114,7 +115,7 @@ test('fresh token, encrypted storage and 2 MiB transfer across cold starts',asyn
 });
 test('reject wrong channel, public, missing audience, scheduling and expired grant',async()=>{
   const f=fixture(),{worker,channelId}=await f.login();
-  const start={action:'start',size:12,channelId,metadata};
+  const start={action:'start',size:12,channelId,metadata,...episode};
   assert.equal((await f.call({...start,metadata:{...metadata,status:{privacyStatus:'private'}}},worker)).statusCode,400);
   assert.equal((await f.call({...start,metadata:{...metadata,status:{...metadata.status,privacyStatus:'public'}}},worker)).statusCode,403);
   assert.equal((await f.call({...start,metadata:{...metadata,status:{...metadata.status,publishAt:'tomorrow'}}},worker)).statusCode,400);
@@ -131,16 +132,17 @@ test('saved browser can schedule and publish, worker key remains private only',a
   const scheduled=videoMetadata({title:'Scheduled short',description:'Scheduled test',tags:'science',hashtags:'#Shorts',
     mode:'scheduled',publishAt,audience:'general'});
   f.expectedMetadata=scheduled;
-  assert.equal((await f.call({action:'start',channelId,size:3,metadata:scheduled},worker)).statusCode,403);
-  const start=(await f.call({action:'start',channelId,size:3,metadata:scheduled},browser)).data;
+  assert.equal((await f.call({action:'start',channelId,size:3,metadata:scheduled,...episode},worker)).statusCode,403);
+  const start=(await f.call({action:'start',channelId,size:3,metadata:scheduled,...episode},browser)).data;
   const done=(await f.call({action:'chunk',session:start.session,offset:0,data:'YWJj'},browser)).data;
   assert.equal(done.status.privacyStatus,'private');
   assert.equal(done.status.publishAt,publishAt);
   const publicMetadata=videoMetadata({title:'Public short',description:'Public test',tags:'science',hashtags:'#Shorts',
     mode:'public',audience:'general'});
   f.expectedMetadata=publicMetadata;
-  assert.equal((await f.call({action:'start',channelId,size:3,metadata:publicMetadata},worker)).statusCode,403);
-  assert.equal((await f.call({action:'start',channelId,size:3,metadata:publicMetadata},browser)).statusCode,200);
+  const episode2={episodeId:'episode-2',contentHash:'b'.repeat(64)};
+  assert.equal((await f.call({action:'start',channelId,size:3,metadata:publicMetadata,...episode2},worker)).statusCode,403);
+  assert.equal((await f.call({action:'start',channelId,size:3,metadata:publicMetadata,...episode2},browser)).statusCode,200);
 });
 test('saved browser can list and add to its own playlist, worker cannot',async()=>{
   const f=fixture(),{browser,worker}=await f.login();
@@ -150,9 +152,19 @@ test('saved browser can list and add to its own playlist, worker cannot',async()
   assert.equal(added.data.itemId,'playlist-item-123');
   assert.equal((await f.call({action:'add_to_playlist',playlistId:'playlist123',videoId:'video123456'},worker)).statusCode,403);
 });
+test('manifest blocks a duplicate episode, title or MP4 hash before upload',async()=>{
+  const f=fixture(),{worker,channelId}=await f.login();
+  const start=(await f.call({action:'start',size:3,channelId,metadata,...episode},worker)).data;
+  const done=(await f.call({action:'chunk',session:start.session,offset:0,data:'YWJj'},worker)).data;
+  assert.equal(done.receiptSaved,true);
+  const sameHash=await f.call({action:'start',size:3,channelId,metadata:{...metadata,snippet:{...metadata.snippet,title:'A different title'}},episodeId:'episode-new',contentHash:episode.contentHash},worker);
+  assert.equal(sameHash.statusCode,409);
+  const sameTitle=await f.call({action:'start',size:3,channelId,metadata,episodeId:'episode-other',contentHash:'c'.repeat(64)},worker);
+  assert.equal(sameTitle.statusCode,409);
+});
 test('isolate transfers and revoke both browser and worker access',async()=>{
   const f=fixture(),{worker,browser,channelId}=await f.login();
-  const session=(await f.call({action:'start',size:3,channelId,metadata},browser)).data.session;
+  const session=(await f.call({action:'start',size:3,channelId,metadata,...episode},browser)).data.session;
   const chunk={action:'chunk',session,offset:0,data:'YWJj'};
   f.id='another';
   const other=await f.login();
