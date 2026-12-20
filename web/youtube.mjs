@@ -65,7 +65,9 @@ for(const name of fields){
   const node=$('yt-'+name);
   const previous=config()[name];
   if(typeof previous==='string')node.value=previous;
-  node.addEventListener('input',()=>{save();modeChanged();settingsChanged()});
+  const changed=()=>{save();modeChanged();settingsChanged()};
+  node.addEventListener('input',changed);
+  node.addEventListener('change',changed);
 }
 if(!['private','draft','unlisted','public'].includes(value('mode')))$('yt-mode').value='private';
 if(!['general','kids'].includes(value('audience')))$('yt-audience').value='general';
@@ -221,6 +223,7 @@ $('yt-thumbnail').onchange=event=>{
     const url=URL.createObjectURL(file);
     $('yt-thumbnail-preview').src=url;
     $('yt-thumbnail-preview').hidden=false;
+    settingsChanged();
   }catch(error){thumbnail=null;$('yt-thumbnail').value='';$('yt-thumbnail-preview').hidden=true;say(error.message)}
 };
 async function makeThumbnail(blob){
