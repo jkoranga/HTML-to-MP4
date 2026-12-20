@@ -295,8 +295,13 @@
       </details>
       <label>Upload destination<select id="yt-mode">
         <option value="private">Private upload</option><option value="draft">Local draft</option>
-        <option value="unlisted">Unlisted upload</option><option value="public">Public / publish</option>
-      </select><small>Local drafts save metadata on this device. Private uploads appear in YouTube Studio.</small></label>
+        <option value="scheduled">Schedule public release</option>
+        <option value="unlisted">Unlisted upload</option><option value="public">Publish now</option>
+      </select><small>Local drafts stay on this device. Scheduling uploads privately now and lets YouTube publish at your chosen time.</small></label>
+      <label id="yt-schedule-field" hidden>Publish date and time (your local time)
+        <input id="yt-publishAt" type="datetime-local">
+        <small>The video uploads as private, then YouTube publishes it at this time.</small>
+      </label>
       <label>Audience<select id="yt-audience" required>
         <option value="general" selected>No, it’s not made for kids</option>
         <option value="kids">Yes, it’s made for kids</option>

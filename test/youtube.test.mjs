@@ -43,14 +43,14 @@ function fixture(configured=true){
       return Response.json({items:[{default:{url:'https://img.youtube.com/mock.jpg'}}]});
     if(opts.method==='POST'){
       assert.equal(u.searchParams.get('notifySubscribers'),'false');
-      assert.deepEqual(JSON.parse(opts.body),metadata);
+      assert.deepEqual(JSON.parse(opts.body),state.expectedMetadata||metadata);
       return new Response('',{headers:{location:'https://www.googleapis.com/upload/youtube/v3/videos?upload_id=private-session'}});
     }
     writes.push(opts.body);
     if(state.interrupt)throw Error('private-session');
     if(opts.headers['Content-Range'].startsWith('bytes 0-2097151/'))
       return new Response(null,{status:308,headers:{Range:'bytes=0-2097151'}});
-    return Response.json({id:'abc',status:{privacyStatus:'private'},snippet:{channelId:state.id}});
+    return Response.json({id:'abc',status:{privacyStatus:state.expectedMetadata?.status.privacyStatus||'private'},snippet:{channelId:state.id}});
   };
   state.call=async(body,headers={},url='/api/youtube')=>{
     // Recreate the function to simulate separate Vercel instances.
@@ -113,14 +113,32 @@ test('fresh token, encrypted storage and 2 MiB transfer across cold starts',asyn
 test('reject wrong channel, public, missing audience, scheduling and expired grant',async()=>{
   const f=fixture(),{worker,channelId}=await f.login();
   const start={action:'start',size:12,channelId,metadata};
-  for(const status of [{privacyStatus:'private'},{...metadata.status,privacyStatus:'public'},{...metadata.status,publishAt:'tomorrow'}])
-    assert.equal((await f.call({...start,metadata:{...metadata,status}},worker)).statusCode,400);
+  assert.equal((await f.call({...start,metadata:{...metadata,status:{privacyStatus:'private'}}},worker)).statusCode,400);
+  assert.equal((await f.call({...start,metadata:{...metadata,status:{...metadata.status,privacyStatus:'public'}}},worker)).statusCode,403);
+  assert.equal((await f.call({...start,metadata:{...metadata,status:{...metadata.status,publishAt:'tomorrow'}}},worker)).statusCode,400);
   assert.equal((await f.call({...start,channelId:'other'},worker)).statusCode,409);
   f.id='other';
   assert.equal((await f.call(start,worker)).statusCode,409);
   f.expired=true;
   assert.equal((await f.call(start,worker)).statusCode,401);
   assert.equal(f.writes.length,0);
+});
+test('saved browser can schedule and publish, worker key remains private only',async()=>{
+  const f=fixture(),{browser,worker,channelId}=await f.login();
+  const publishAt=new Date(Date.now()+86400000).toISOString();
+  const scheduled=videoMetadata({title:'Scheduled short',description:'Scheduled test',tags:'science',hashtags:'#Shorts',
+    mode:'scheduled',publishAt,audience:'general'});
+  f.expectedMetadata=scheduled;
+  assert.equal((await f.call({action:'start',channelId,size:3,metadata:scheduled},worker)).statusCode,403);
+  const start=(await f.call({action:'start',channelId,size:3,metadata:scheduled},browser)).data;
+  const done=(await f.call({action:'chunk',session:start.session,offset:0,data:'YWJj'},browser)).data;
+  assert.equal(done.status.privacyStatus,'private');
+  assert.equal(done.status.publishAt,publishAt);
+  const publicMetadata=videoMetadata({title:'Public short',description:'Public test',tags:'science',hashtags:'#Shorts',
+    mode:'public',audience:'general'});
+  f.expectedMetadata=publicMetadata;
+  assert.equal((await f.call({action:'start',channelId,size:3,metadata:publicMetadata},worker)).statusCode,403);
+  assert.equal((await f.call({action:'start',channelId,size:3,metadata:publicMetadata},browser)).statusCode,200);
 });
 test('isolate transfers and revoke both browser and worker access',async()=>{
   const f=fixture(),{worker,browser,channelId}=await f.login();

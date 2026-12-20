@@ -21,7 +21,7 @@ export function parseMetadata(source) {
 export function videoMetadata(input) {
   const title=input.title.trim();
   if(!title||title.length>100||/[<>]/.test(title)) throw Error('Enter a title of up to 100 characters without angle brackets.');
-  if(!['private','unlisted','public'].includes(input.mode)) throw Error('Choose an upload destination.');
+  if(!['private','unlisted','public','scheduled'].includes(input.mode)) throw Error('Choose an upload destination.');
   if(!['kids','general'].includes(input.audience)) throw Error('Select who the video is made for.');
   const categoryId=String(input.categoryId||'28').trim();
   const defaultLanguage=String(input.defaultLanguage||'en').trim();
@@ -38,8 +38,15 @@ export function videoMetadata(input) {
   if(new TextEncoder().encode(description).length>5000||/[<>]/.test(description))
     throw Error('Shorten the description to 5,000 UTF-8 bytes or less, without angle brackets.');
   const bool=(value,fallback=true)=>value===undefined||value===''?fallback:value===true||value==='true';
+  let publishAt;
+  if(input.mode==='scheduled'){
+    publishAt=new Date(input.publishAt);
+    if(!input.publishAt||!Number.isFinite(publishAt.getTime())||publishAt.getTime()<=Date.now()+60000)
+      throw Error('Choose a future publishing date and time.');
+  }
   return {snippet:{title,description,tags,categoryId,defaultLanguage,defaultAudioLanguage},
-    status:{privacyStatus:input.mode,selfDeclaredMadeForKids:input.audience==='kids',
+    status:{privacyStatus:input.mode==='scheduled'?'private':input.mode,selfDeclaredMadeForKids:input.audience==='kids',
+      ...(publishAt?{publishAt:publishAt.toISOString()}:{}),
       containsSyntheticMedia:bool(input.containsSyntheticMedia,false),
       license:input.license==='creativeCommon'?'creativeCommon':'youtube',
       embeddable:bool(input.embeddable,true),publicStatsViewable:bool(input.publicStatsViewable,true)}};

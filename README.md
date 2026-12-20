@@ -68,7 +68,7 @@ Open [YouTube upload](https://html-to-mp4-pi.vercel.app/#youtube). It accepts fi
 1. In Google Cloud, enable YouTube Data API v3. Configure the consent screen and add the account as a test user if the OAuth app is in Testing.
 2. Create an OAuth client of type Web application. Add `https://html-to-mp4-pi.vercel.app` to its authorized JavaScript origins. For local testing, also add the exact localhost origin and port.
 3. The production site supplies the public client ID. For a custom origin, paste only the public client ID into Google OAuth setup on the upload page. Choose Connect YouTube, consent to upload and channel-read access, and check the channel name. Keep the client secret in Google Cloud. This browser flow does not use it.
-4. Select the audience and upload destination. Private is the initial default. Local draft saves metadata to this browser. Unlisted and Public use the corresponding YouTube API visibility. YouTube Studio drafts are not exposed by the upload API.
+4. Select the audience and upload destination. Private is the initial default. Local draft saves metadata to this browser. Unlisted and Publish now use the corresponding YouTube API visibility. Schedule public release accepts a future date and time in the browser's local timezone; the video uploads privately with YouTube `publishAt` and YouTube publishes it at that time. YouTube Studio drafts are not exposed by the upload API.
 5. Select an MP4 or use the latest render and confirm upload. To automate one upload, arm it from the YouTube page and then render from Home in the same tab. The stored metadata and channel are shown before arming. A reload clears the armed upload. Keep the tab open.
 
 For a temporary connection, OAuth tokens are held in browser memory and expire. The browser sends the video directly to Google using a resumable upload URL. Video, OAuth token and upload session URL never go through Vercel or the hosted MCP. The current uploader sends the video in one PUT, so an interrupted transfer may require a retry. Check YouTube Studio before retrying an ambiguous failure.
@@ -81,7 +81,7 @@ The existing Streamable HTTP endpoint exposes `prepare_youtube_upload`. Request 
 
 ## Persistent private uploads
 
-The saved-channel path on [YouTube upload](https://html-to-mp4-pi.vercel.app/#youtube) uses the Vercel function at `/api/youtube`. The earlier temporary connection still works separately. Only the temporary flow supports public or unlisted visibility. The server accepts **private** uploads only. A private video is visible in Studio and can be edited there. It is not a native Studio draft.
+The saved-channel path on [YouTube upload](https://html-to-mp4-pi.vercel.app/#youtube) uses the Vercel function at `/api/youtube`. The earlier temporary connection still works separately. In the saved channel's browser, you can choose Private, Unlisted, Publish now, or Schedule public release. Automation worker keys continue to accept **private uploads only**, so an existing key cannot publish a video. A private video is visible in Studio and can be edited there. It is not a native Studio draft.
 
 ### Production setup
 

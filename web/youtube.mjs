@@ -3,7 +3,7 @@ import {getChannel,parseMetadata,uploadThumbnail,uploadVideo,videoMetadata} from
 
 const $ = id => document.getElementById(id);
 const value = name => $('yt-'+name).value;
-const fields=['title','description','hashtags','tags','mode','audience','categoryId','defaultLanguage','defaultAudioLanguage','containsSyntheticMedia','license','embeddable','publicStatsViewable'];
+const fields=['title','description','hashtags','tags','mode','publishAt','audience','categoryId','defaultLanguage','defaultAudioLanguage','containsSyntheticMedia','license','embeddable','publicStatsViewable'];
 const draftKey='peeksembly-youtube-draft';
 const automaticKey='youtube-automatic-private-uploads';
 // OAuth web client IDs are public. Only use the shared client on its authorized origin.
@@ -52,12 +52,10 @@ function updateAutomaticPanel(){
   $('yt-arm').hidden=active;
 }
 function modeChanged(){
-  for(const option of $('yt-mode').options){
-    if(['public','unlisted'].includes(option.value))option.disabled=!!credentials?.saved;
-  }
-  if(credentials?.saved&&!['private','draft'].includes(value('mode')))$('yt-mode').value='private';
+  $('yt-schedule-field').hidden=value('mode')!=='scheduled';
+  $('yt-publishAt').required=value('mode')==='scheduled';
   for(const id of ['yt-forget','yt-connect','yt-save-channel','yt-disconnect'])$(id).disabled=busy;
-  $('yt-submit').textContent={draft:'Save draft',private:'Upload as private',unlisted:'Upload as unlisted',public:'Publish on YouTube'}[value('mode')];
+  $('yt-submit').textContent={draft:'Save draft',private:'Upload as private',scheduled:'Schedule on YouTube',unlisted:'Upload as unlisted',public:'Publish now'}[value('mode')];
   $('yt-arm').disabled=busy||value('mode')==='draft';
   updateAutomaticPanel();
 }
@@ -69,7 +67,7 @@ for(const name of fields){
   node.addEventListener('input',changed);
   node.addEventListener('change',changed);
 }
-if(!['private','draft','unlisted','public'].includes(value('mode')))$('yt-mode').value='private';
+if(!['private','draft','scheduled','unlisted','public'].includes(value('mode')))$('yt-mode').value='private';
 if(!['general','kids'].includes(value('audience')))$('yt-audience').value='general';
 modeChanged();
 try{$('yt-client').value=localStorage.getItem(clientKey)||''}catch{}
@@ -304,7 +302,8 @@ function uploadSummary(metadata,account){
   return metadata.snippet.title+'\nChannel: '+account.channel.title+'\nVisibility: '+metadata.status.privacyStatus+'\nAudience: '+audience+
     '\nCategory: '+metadata.snippet.categoryId+' · Language: '+metadata.snippet.defaultLanguage+
     '\nAltered/synthetic disclosure: '+(metadata.status.containsSyntheticMedia?'Yes':'No')+
-    '\nThumbnail: '+(thumbnail?'Selected custom image':'Automatic frame from the MP4');
+    '\nThumbnail: '+(thumbnail?'Selected custom image':'Automatic frame from the MP4')+
+    (metadata.status.publishAt?'\nPublishes: '+new Date(metadata.status.publishAt).toLocaleString():'');
 }
 
 async function send(source,metadata,account){
@@ -364,6 +363,7 @@ async function send(source,metadata,account){
       }catch(error){thumbnailNote=' Thumbnail failed: '+error.message}
     }
     status.textContent=(confirmed?'Visibility: '+confirmed+'. ':'Check visibility in Studio. ')+
+      (metadata.status.publishAt?' Scheduled for '+new Date(metadata.status.publishAt).toLocaleString()+'. ':'')+
       'Video ID: '+result.id+'. YouTube may still be processing the video.'+thumbnailNote;
     status.hidden=false;
     link.href='https://studio.youtube.com/video/'+encodeURIComponent(result.id)+'/edit';
@@ -543,7 +543,6 @@ async function refreshSavedChannel(result,pending=false){
       accounts.set(channel.id,savedAccount);
       if(!credentials||credentials.channel.id===channel.id){
         credentials=savedAccount;
-        if(value('mode')!=='draft')$('yt-mode').value='private';
       }
       showAccount();
     }

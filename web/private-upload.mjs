@@ -12,7 +12,6 @@ export async function serverRequest(body,key){
 }
 
 export async function uploadPrivate({blob,metadata,channelId,key,onProgress=()=>{}}){
-  if(metadata.status.privacyStatus!=='private')throw Error('Saved channels only support private uploads.');
   const {session,chunkSize}=await serverRequest({action:'start',channelId,metadata,size:blob.size},key);
   let offset=0;
   while(offset<blob.size){
@@ -23,7 +22,7 @@ export async function uploadPrivate({blob,metadata,channelId,key,onProgress=()=>
     let result;
     try{result=await serverRequest({action:'chunk',session,offset,data},key)}
     catch(e){throw Error('Upload interrupted. '+e.message+' Check Studio before starting another upload.')}
-    if(result.id&&result.status?.privacyStatus==='private')return result;
+    if(result.id&&result.status?.privacyStatus===metadata.status.privacyStatus)return result;
     if(!(result.next>offset&&result.next<=offset+bytes.length))break;
     offset=result.next;
     onProgress(100*offset/blob.size);

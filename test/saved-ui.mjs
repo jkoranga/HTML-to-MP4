@@ -94,8 +94,12 @@ try{
  assert.equal(resumeCount,1);
  assert.equal(new URL(page.url()).hash,'#youtube');
  assert.equal(await page.evaluate(()=>localStorage.getItem('yt-connection-in-progress')),null);
- assert.equal(await page.inputValue('#yt-mode'),'private');
- assert.ok(await page.locator('#yt-mode option[value="public"]').isDisabled());
+ assert.equal(await page.inputValue('#yt-mode'),'public');
+ assert.ok(await page.locator('#yt-mode option[value="public"]').isEnabled());
+ await page.selectOption('#yt-mode','scheduled');
+ assert.ok(await page.locator('#yt-schedule-field').isVisible());
+ await page.fill('#yt-publishAt','2030-01-02T13:30');
+ await page.selectOption('#yt-mode','private');
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
  assert.equal(await page.inputValue('#yt-audience'),'general');
  await page.selectOption('#yt-audience','kids');
