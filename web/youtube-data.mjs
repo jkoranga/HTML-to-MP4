@@ -96,7 +96,7 @@ export async function uploadThumbnail({token,videoId,blob}) {
   if(!(blob instanceof Blob)||!blob.size||blob.size>2*1024*1024) throw Error('Thumbnail must be a non-empty image up to 2 MiB.');
   const mime=blob.type==='image/png'?'image/png':'image/jpeg';
   if(!['image/jpeg','image/png'].includes(blob.type)) throw Error('Thumbnail must be JPG or PNG.');
-  const response=await fetch('https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId='+encodeURIComponent(videoId),{
+  const response=await fetch('https://www.googleapis.com/upload/youtube/v3/thumbnails/set?uploadType=media&videoId='+encodeURIComponent(videoId),{
     method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':mime},body:blob
   });
   if(!response.ok)throw await apiError(response);
