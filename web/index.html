@@ -160,6 +160,9 @@
   .yt-avatar img{width:100%;height:100%;object-fit:cover}
   .yt-channel-name{flex:1;min-width:0;overflow-wrap:anywhere}
   .yt-channel-action{font-size:.75rem;font-weight:650;color:var(--muted);text-align:right}
+  #yt-thumbnail-preview{display:block;width:min(100%,18rem);aspect-ratio:16/9;object-fit:cover;border:1px solid var(--border);border-radius:.6rem;background:#0b0f16}
+  #yt-upload-advanced{display:grid;gap:1rem;border:1px solid var(--border);border-radius:.7rem;padding:.85rem}
+  #yt-upload-advanced summary{cursor:pointer;font-weight:650}
 </style>
 <header class="site-header" id="home">
   <div class="brand">
@@ -264,6 +267,32 @@
       <label>Description<textarea id="yt-description" maxlength="5000"></textarea></label>
       <label>Hashtags<input id="yt-hashtags" placeholder="#HowThingsWork #Shorts"></label>
       <label>YouTube tags<input id="yt-tags" placeholder="engineering animation, how things work"></label>
+      <label>Thumbnail (optional)<input id="yt-thumbnail" type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png">
+        <small>JPG or PNG, up to 2 MiB. It is attached automatically after the video upload.</small>
+      </label>
+      <img id="yt-thumbnail-preview" alt="Thumbnail preview" hidden>
+      <small id="yt-thumbnail-selected">No thumbnail selected.</small>
+      <details id="yt-upload-advanced">
+        <summary>Advanced YouTube settings</summary>
+        <label>Category<select id="yt-categoryId">
+          <option value="28" selected>Science &amp; Technology</option>
+          <option value="27">Education</option><option value="22">People &amp; Blogs</option>
+          <option value="24">Entertainment</option><option value="10">Music</option>
+        </select></label>
+        <label>Title and description language<select id="yt-defaultLanguage">
+          <option value="en" selected>English</option><option value="hi">Hindi</option>
+        </select></label>
+        <label>Audio language<select id="yt-defaultAudioLanguage">
+          <option value="en" selected>English</option><option value="hi">Hindi</option>
+        </select></label>
+        <label>Altered or synthetic content<select id="yt-containsSyntheticMedia">
+          <option value="false" selected>No — stylized animation / normal narration</option>
+          <option value="true">Yes — realistic altered or synthetic content</option>
+        </select></label>
+        <label>License<select id="yt-license"><option value="youtube" selected>Standard YouTube License</option><option value="creativeCommon">Creative Commons</option></select></label>
+        <label>Embedding<select id="yt-embeddable"><option value="true" selected>Allow embedding</option><option value="false">Do not allow embedding</option></select></label>
+        <label>Public statistics<select id="yt-publicStatsViewable"><option value="true" selected>Show public statistics</option><option value="false">Hide public statistics</option></select></label>
+      </details>
       <label>Upload destination<select id="yt-mode">
         <option value="private">Private upload</option><option value="draft">Local draft</option>
         <option value="unlisted">Unlisted upload</option><option value="public">Public / publish</option>

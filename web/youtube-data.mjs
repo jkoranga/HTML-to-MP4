@@ -23,6 +23,12 @@ export function videoMetadata(input) {
   if(!title||title.length>100||/[<>]/.test(title)) throw Error('Enter a title of up to 100 characters without angle brackets.');
   if(!['private','unlisted','public'].includes(input.mode)) throw Error('Choose an upload destination.');
   if(!['kids','general'].includes(input.audience)) throw Error('Select who the video is made for.');
+  const categoryId=String(input.categoryId||'28').trim();
+  const defaultLanguage=String(input.defaultLanguage||'en').trim();
+  const defaultAudioLanguage=String(input.defaultAudioLanguage||defaultLanguage||'en').trim();
+  if(!/^\d{1,3}$/.test(categoryId)) throw Error('Choose a valid YouTube category.');
+  if(!/^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{2,8})?$/.test(defaultLanguage)) throw Error('Choose a valid title language.');
+  if(!/^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{2,8})?$/.test(defaultAudioLanguage)) throw Error('Choose a valid audio language.');
   const tags=[...new Set(input.tags.split(',').map(tag=>tag.trim()).filter(Boolean))];
   const tagLength=tags.map(tag=>/\s/.test(tag)?'"'+tag+'"':tag).join(',').length;
   if(tagLength>500) throw Error('YouTube tags exceed the 500-character limit, including separators and spaces.');
@@ -31,8 +37,12 @@ export function videoMetadata(input) {
   const description=[input.description.trim(),hashtags.map(tag=>'#'+tag).join(' ')].filter(Boolean).join('\n\n');
   if(new TextEncoder().encode(description).length>5000||/[<>]/.test(description))
     throw Error('Shorten the description to 5,000 UTF-8 bytes or less, without angle brackets.');
-  return {snippet:{title,description,tags,categoryId:'28',defaultLanguage:'en'},
-    status:{privacyStatus:input.mode,selfDeclaredMadeForKids:input.audience==='kids'}};
+  const bool=(value,fallback=true)=>value===undefined||value===''?fallback:value===true||value==='true';
+  return {snippet:{title,description,tags,categoryId,defaultLanguage,defaultAudioLanguage},
+    status:{privacyStatus:input.mode,selfDeclaredMadeForKids:input.audience==='kids',
+      containsSyntheticMedia:bool(input.containsSyntheticMedia,false),
+      license:input.license==='creativeCommon'?'creativeCommon':'youtube',
+      embeddable:bool(input.embeddable,true),publicStatsViewable:bool(input.publicStatsViewable,true)}};
 }
 
 async function apiError(response){
@@ -80,3 +90,16 @@ export async function uploadVideo({token,blob,metadata,onProgress}) {
     request.send(blob);
   });
 }
+
+export async function uploadThumbnail({token,videoId,blob}) {
+  if(!/^[-_A-Za-z0-9]{6,}$/.test(videoId)) throw Error('Invalid YouTube video ID.');
+  if(!(blob instanceof Blob)||!blob.size||blob.size>2*1024*1024) throw Error('Thumbnail must be a non-empty image up to 2 MiB.');
+  const mime=blob.type==='image/png'?'image/png':'image/jpeg';
+  if(!['image/jpeg','image/png'].includes(blob.type)) throw Error('Thumbnail must be JPG or PNG.');
+  const response=await fetch('https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId='+encodeURIComponent(videoId),{
+    method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':mime},body:blob
+  });
+  if(!response.ok)throw await apiError(response);
+  return await response.json();
+}
+

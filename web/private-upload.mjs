@@ -30,3 +30,13 @@ export async function uploadPrivate({blob,metadata,channelId,key,onProgress=()=>
   }
   throw Error('Upload unconfirmed. Check Studio before retrying.');
 }
+
+export async function uploadThumbnail({videoId,blob,key}){
+  if(!/^[-_A-Za-z0-9]{6,}$/.test(videoId))throw Error('Invalid YouTube video ID.');
+  if(!(blob instanceof Blob)||!blob.size||blob.size>2*1024*1024)throw Error('Thumbnail must be a non-empty image up to 2 MiB.');
+  if(!['image/jpeg','image/png'].includes(blob.type))throw Error('Thumbnail must be JPG or PNG.');
+  const bytes=new Uint8Array(await blob.arrayBuffer());
+  let data='';
+  for(let i=0;i<bytes.length;i+=24576)data+=btoa(String.fromCharCode(...bytes.subarray(i,i+24576)));
+  return await serverRequest({action:'thumbnail',videoId,mimeType:blob.type,data},key);
+}

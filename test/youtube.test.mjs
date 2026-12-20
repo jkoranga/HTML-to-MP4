@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash,randomBytes} from 'node:crypto';
 import {youtubeHandler} from '../lib/youtube.mjs';
-import {uploadPrivate} from '../web/private-upload.mjs';
+import {uploadPrivate,uploadThumbnail} from '../web/private-upload.mjs';
 import {videoMetadata} from '../web/youtube-data.mjs';
 
 const host='html-to-mp4-pi.vercel.app', origin='https://'+host;
@@ -37,6 +37,10 @@ function fixture(configured=true){
     if(u.pathname==='/revoke'){state.revoked=true;return new Response('')}
     if(u.pathname.endsWith('/channels'))return Response.json({items:[{id:state.id,snippet:{title:'Test channel'}}]});
     assert.equal(opts.headers.Authorization,'Bearer new-access');
+    if(u.pathname.endsWith('/videos')&&(!opts.method||opts.method==='GET'))
+      return Response.json({items:[{snippet:{channelId:state.id}}]});
+    if(u.pathname.includes('/thumbnails/set'))
+      return Response.json({items:[{default:{url:'https://img.youtube.com/mock.jpg'}}]});
     if(opts.method==='POST'){
       assert.equal(u.searchParams.get('notifySubscribers'),'false');
       assert.deepEqual(JSON.parse(opts.body),metadata);
@@ -102,6 +106,9 @@ test('fresh token, encrypted storage and 2 MiB transfer across cold starts',asyn
   assert.equal(result.id,'abc');
   assert.equal(f.refreshes,1);
   assert.deepEqual(Buffer.concat(f.writes),bytes);
+  const image=Buffer.from('thumbnail-bytes');
+  const thumb=await uploadThumbnail({key,videoId:'abc123',blob:new Blob([image],{type:'image/jpeg'})});
+  assert.equal(thumb.videoId,'abc123');
 });
 test('reject wrong channel, public, missing audience, scheduling and expired grant',async()=>{
   const f=fixture(),{worker,channelId}=await f.login();
