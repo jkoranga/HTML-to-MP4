@@ -7,6 +7,9 @@ const fields=['title','description','hashtags','tags','relatedVideo','episodeId'
 const draftKey='peeksembly-youtube-draft';
 const automaticKey='youtube-automatic-private-uploads';
 const receiptsKey='peeksembly-youtube-receipts';
+// Channel metadata is non-secret and lets the UI distinguish a lost browser
+// cookie from an explicit disconnect. Mutations still require server auth.
+const savedChannelKey='peeksembly-saved-channel';
 // OAuth web client IDs are public. Only use the shared client on its authorized origin.
 const hostedClient = location.origin === 'https://html-to-mp4-pi.vercel.app'
   ? '106490166356-j2n7cuagea0hh431elgnn15tmde8qo1t.apps.googleusercontent.com'
@@ -69,14 +72,28 @@ function automaticPermission(){
   if(!hostedClient)return null;
   try{return JSON.parse(localStorage.getItem(automaticKey))}catch{return null}
 }
+function cachedSavedChannel(){
+  try{
+    const channel=JSON.parse(localStorage.getItem(savedChannelKey)||'null');
+    return channel&&typeof channel.id==='string'?channel:null;
+  }catch{return null}
+}
+async function restoreCachedSavedChannel(){
+  const cached=cachedSavedChannel();
+  if(!cached)return null;
+  try{
+    const result=await serverRequest({action:'status_saved',channelId:cached.id});
+    return result.saved&&result.channel?result.channel:null;
+  }catch{return null}
+}
 function updateAutomaticPanel(){
   const permission=automaticPermission();
-  const isTarget=credentials?.saved&&credentials.channel.id===permission?.channelId;
+  const isTarget=credentials?.saved&&!credentials?.sessionMissing&&credentials.channel.id===permission?.channelId;
   const active=Boolean(isTarget&&value('mode')==='private');
   $('yt-auto-panel').hidden=!credentials?.saved&&!permission;
   $('yt-auto-banner').hidden=!permission;
   $('yt-auto-enable').hidden=Boolean(permission);
-  $('yt-auto-enable').disabled=busy||!credentials?.saved;
+  $('yt-auto-enable').disabled=busy||!credentials?.saved||Boolean(credentials?.sessionMissing);
   $('yt-auto-off').hidden=!permission;
   let message='Approve once to automatically upload future renders in this browser.';
   if(permission){
@@ -95,7 +112,9 @@ function modeChanged(){
   $('yt-publishAt').required=value('mode')==='scheduled';
   for(const id of ['yt-forget','yt-connect','yt-save-channel','yt-disconnect'])$(id).disabled=busy;
   $('yt-submit').textContent={draft:'Save draft',private:'Upload as private',scheduled:'Schedule on YouTube',unlisted:'Upload as unlisted',public:'Publish now'}[value('mode')];
-  $('yt-arm').disabled=busy||value('mode')==='draft';
+  const sessionMissing=Boolean(credentials?.sessionMissing);
+  $('yt-submit').disabled=busy||sessionMissing;
+  $('yt-arm').disabled=busy||value('mode')==='draft'||sessionMissing;
   updateAutomaticPanel();
 }
 for(const name of fields){
@@ -186,7 +205,9 @@ function showAccount(){
   showChannelList();
   modeChanged();
   $('yt-account').textContent=credentials
-    ? 'Connected to '+credentials.channel.title+(hostedClient?(credentials.saved?' · Saved':' · This tab only'):'')
+    ? (credentials.sessionMissing
+      ? 'Saved on server: '+credentials.channel.title+' · browser session expired — renew access for browser uploads'
+      : 'Connected to '+credentials.channel.title+(hostedClient?(credentials.saved?' · Saved':' · This tab only'):''))
     : (accounts.size?'Select a channel to receive uploads.':'YouTube is disconnected.');
 }
 function active(){
@@ -621,22 +642,29 @@ function sharedProof(flowId,tabProof){
 async function refreshSavedChannel(result,pending=false){
   let issue=Object.hasOwn(connectionNotes,result)?connectionNotes[result]:null;
   try{
-    const {ready,channel,outcome,playlistsEnabled:playlistGrant}=await serverRequest();
+    const status=await serverRequest();
+    const {ready,outcome,playlistsEnabled:playlistGrant}=status;
+    let channel=status.channel;
+    let sessionMissing=false;
+    if(!channel&&!issue){
+      const restored=await restoreCachedSavedChannel();
+      if(restored){channel=restored;sessionMissing=true;}
+    }
     playlistsEnabled=Boolean(playlistGrant);
     if(!result&&Object.hasOwn(connectionNotes,outcome))issue=connectionNotes[outcome];
     if(!result&&outcome==='resume')issue=connectionNotes.receipt;
     serverPanel(channel,ready);
     $('yt-recover').hidden=!recoveryReceipt;
     if(channel){
-      savedAccount={channel,saved:true,expires:Infinity};
+      try{localStorage.setItem(savedChannelKey,JSON.stringify(channel))}catch{}
+      savedAccount={channel,saved:true,sessionMissing,expires:Infinity};
       accounts.set(channel.id,savedAccount);
-      if(!credentials||credentials.channel.id===channel.id){
-        credentials=savedAccount;
-      }
+      if(!credentials||credentials.channel.id===channel.id)credentials=savedAccount;
       showAccount();
     }
     if(issue)connectionNote(issue);
-    else if(channel)connectionNote(channel.title+' · Saved for private uploads',true);
+    else if(channel&&!sessionMissing)connectionNote(channel.title+' · Saved for private uploads',true);
+    else if(sessionMissing)connectionNote('Saved channel found on server. Browser session expired; renew Google access for browser uploads. Private automation remains available with the trusted worker key.',true);
     else if((result||outcome)==='saved')connectionNote(connectionNotes.browser);
     else if(pending)connectionNote('Sign-in returned without a saved channel. Start the connection again and copy the recovery code before continuing.');
   }catch(error){
@@ -761,6 +789,7 @@ $('yt-forget').onclick=async()=>{
   if(!confirm('Revoke access for '+savedAccount.channel.title+' and invalidate its automation keys? Google may revoke related grants for this app.'))return;
   try{
     await serverRequest({action:'disconnect',channelId:savedAccount.channel.id});
+    try{localStorage.removeItem(savedChannelKey)}catch{}
     accounts.delete(savedAccount.channel.id);
     if(automaticPermission()?.channelId===savedAccount.channel.id){
       try{removeAutomaticPermission()}catch{}
