@@ -155,9 +155,9 @@ function showChannelList(){
   const list=$('yt-channel-list');
   list.replaceChildren();
   $('yt-channels').hidden=accounts.size===0;
-  $('yt-connect').textContent=accounts.size?'Connect another channel':hostedClient?'Connect for this tab only':'Connect YouTube';
+  $('yt-connect').textContent=accounts.size?'Connect another channel':hostedClient?'Connect YouTube':'Connect YouTube';
   $('yt-disconnect').hidden=!Array.from(accounts.values()).some(a=>!a.saved);
-  $('yt-disconnect').textContent=savedAccount?'Disconnect temporary channels':accounts.size>1?'Disconnect all':'Disconnect';
+  $('yt-disconnect').textContent=savedAccount?'Disconnect temporary channels':accounts.size>1?'Disconnect temporary channels':'Disconnect';
   for(const [id,account] of accounts){
     const card=document.createElement('button');
     card.type='button';
@@ -171,26 +171,29 @@ function showChannelList(){
     avatar.textContent=initial;
     if(account.channel.logo?.startsWith('https://')){
       const image=new Image(44,44);
-      image.alt='';
-      image.referrerPolicy='no-referrer';
-      image.onload=()=>avatar.replaceChildren(image);
-      image.src=account.channel.logo;
+      image.alt=''; image.referrerPolicy='no-referrer';
+      image.onload=()=>avatar.replaceChildren(image); image.src=account.channel.logo;
     }
-    const name=document.createElement('span');
-    name.className='yt-channel-name';
+    const name=document.createElement('span'); name.className='yt-channel-name';
     name.textContent=account.channel.title+(account.saved?' · Saved':'');
-    const action=document.createElement('span');
-    action.className='yt-channel-action';
+    const action=document.createElement('span'); action.className='yt-channel-action';
     action.textContent=isActive?'Upload target':'Select';
-    card.append(avatar,name,action);
-    card.disabled=busy;
-    card.onclick=()=>{
-      if(busy)return;
+    card.append(avatar,name,action); card.disabled=busy;
+    card.onclick=async()=>{
+      if(busy||isActive)return;
       if(account.expires<=Date.now()){showAccount();say('Reconnect this channel to renew access.');return}
-      if(isActive)return;
-      credentials=account;
-      armed=null;updateArmed();showAccount();
-      Array.from(list.children).find(node=>node.getAttribute('aria-pressed')==='true')?.focus();
+      if(account.saved&&account.sessionMissing){
+        card.disabled=true;
+        try{
+          await serverRequest({action:'select_saved_channel',channelId:id});
+          account.sessionMissing=false; savedAccount=account; credentials=account;
+          armed=null; updateArmed(); showAccount();
+          say('Upload target set to '+account.channel.title+'.');
+        }catch(error){say('Could not select '+account.channel.title+'. '+error.message)}
+        finally{card.disabled=false}
+        return;
+      }
+      credentials=account; armed=null; updateArmed(); showAccount();
       say('Upload target set to '+account.channel.title+'.');
     };
     list.append(card);
@@ -200,7 +203,6 @@ function showChannelList(){
     if(Number.isFinite(nextExpiry))expiryTimer=setTimeout(showAccount,Math.max(1,nextExpiry-Date.now()));
   }
 }
-
 function showAccount(){
   showChannelList();
   modeChanged();
@@ -659,17 +661,25 @@ async function refreshSavedChannel(result,pending=false){
       try{localStorage.setItem(savedChannelKey,JSON.stringify(channel))}catch{}
       savedAccount={channel,saved:true,sessionMissing,expires:Infinity};
       accounts.set(channel.id,savedAccount);
+      if(!sessionMissing){
+        try{
+          const roster=await serverRequest({action:'saved_channels'});
+          for(const saved of roster.channels||[]){
+            if(saved.id===channel.id)continue;
+            accounts.set(saved.id,{channel:saved,saved:true,sessionMissing:true,expires:Infinity});
+          }
+        }catch{}
+      }
       if(!credentials||credentials.channel.id===channel.id)credentials=savedAccount;
       showAccount();
     }
     if(issue)connectionNote(issue);
     else if(channel&&!sessionMissing)connectionNote(channel.title+' · Saved for private uploads',true);
-    else if(sessionMissing)connectionNote('Saved channel found on server. Browser session expired; renew Google access for browser uploads. Private automation remains available with the trusted worker key.',true);
+    else if(sessionMissing)connectionNote('Saved channel found on server. Select a saved channel to make it the upload target.',true);
     else if((result||outcome)==='saved')connectionNote(connectionNotes.browser);
     else if(pending)connectionNote('Sign-in returned without a saved channel. Start the connection again and copy the recovery code before continuing.');
   }catch(error){
-    serverPanel(null);
-    $('yt-recover').hidden=!recoveryReceipt;
+    serverPanel(null); $('yt-recover').hidden=!recoveryReceipt;
     connectionNote(issue||connectionNotes.read);
   }
 }
