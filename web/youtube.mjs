@@ -598,7 +598,7 @@ function serverPanel(channel,ready=true){
   $('yt-persistent').hidden=false;
   $('yt-owner').hidden=ready;
   $('yt-save-channel').hidden=!ready;
-  $('yt-save-channel').textContent=channel?'Renew Google access':'Connect for private uploads';
+  $('yt-save-channel').textContent=channel?'Add or renew saved channel':'Connect for private uploads';
   for(const id of ['yt-forget','yt-key','yt-key-note'])$(id).hidden=!channel;
   $('yt-server-state').textContent=channel
     ? channel.title+' · '+channel.id+' · Private uploads only. Disconnecting revokes saved access and worker keys.'
