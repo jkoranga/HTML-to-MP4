@@ -1,4 +1,12 @@
 // Shared by the website and the local MCP worker. No Google credentials here.
+function bytesToBase64(bytes){
+  if(typeof bytes.toBase64==='function')return bytes.toBase64();
+  let data='';
+  // Use multiples of three so only the final block gets padding.
+  for(let i=0;i<bytes.length;i+=24576)data+=btoa(String.fromCharCode(...bytes.subarray(i,i+24576)));
+  return data;
+}
+
 export async function serverRequest(body,key){
   const headers={};
   if(key)headers.Authorization='Bearer '+key;
@@ -16,9 +24,7 @@ export async function uploadPrivate({blob,metadata,channelId,episodeId,contentHa
   let offset=0;
   while(offset<blob.size){
     const bytes=new Uint8Array(await blob.slice(offset,offset+chunkSize).arrayBuffer());
-    let data='';
-    // Use multiples of three so only the final block gets padding.
-    for(let i=0;i<bytes.length;i+=24576)data+=btoa(String.fromCharCode(...bytes.subarray(i,i+24576)));
+    const data=bytesToBase64(bytes);
     let result;
     try{result=await serverRequest({action:'chunk',session,offset,data},key)}
     catch(e){throw Error('Upload interrupted. '+e.message+' Check Studio before starting another upload.')}
@@ -30,12 +36,11 @@ export async function uploadPrivate({blob,metadata,channelId,episodeId,contentHa
   throw Error('Upload unconfirmed. Check Studio before retrying.');
 }
 
-export async function uploadThumbnail({videoId,blob,key}){
+export async function uploadThumbnail({videoId,blob,channelId,key}){
   if(!/^[-_A-Za-z0-9]{6,}$/.test(videoId))throw Error('Invalid YouTube video ID.');
   if(!(blob instanceof Blob)||!blob.size||blob.size>2*1024*1024)throw Error('Thumbnail must be a non-empty image up to 2 MiB.');
   if(!['image/jpeg','image/png'].includes(blob.type))throw Error('Thumbnail must be JPG or PNG.');
   const bytes=new Uint8Array(await blob.arrayBuffer());
-  let data='';
-  for(let i=0;i<bytes.length;i+=24576)data+=btoa(String.fromCharCode(...bytes.subarray(i,i+24576)));
-  return await serverRequest({action:'thumbnail',videoId,mimeType:blob.type,data},key);
+  const data=bytesToBase64(bytes);
+  return await serverRequest({action:'thumbnail',videoId,mimeType:blob.type,data,...(channelId?{channelId}:{})},key);
 }

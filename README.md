@@ -6,7 +6,14 @@ Browser converter at https://html-to-mp4-pi.vercel.app/ with a local Codex MCP a
 
 Use Node.js 22 or newer. Run `npm ci && npm run build` at the project root. Serve the web folder on localhost or deploy from the root using vercel.json. The build copies the MP4 muxer into web. The MCP code stays outside the public folder.
 
-## Connect Codex locally
+Supported sources include:
+- Embedded `<video>` elements
+- `<canvas>` animations (`window.videoExport`, `drawFrame`/`renderFrame`/`renderAt`/`seekTo`, stepped `requestAnimationFrame`, and virtualized `setTimeout`/`setInterval` timers)
+- Arbitrary standalone **HTML / CSS `@keyframes` / SVG / DOM** documents (auto-detected as `Full HTML page (DOM / CSS)` with editable duration and SVG `<foreignObject>` rasterization)
+
+Export options include `Balanced`, `Fast` (realtime encoder), and `High quality` presets, plus an optional toggle to skip automatic Whisper SRT generation for faster renders with voice-over.
+
+## Connect Codex and Claude locally
 
 Install Google Chrome. From the repository root on macOS or Linux:
 
@@ -15,8 +22,10 @@ npm ci
 npm run build
 npm ci --prefix mcp
 mkdir -p media
+# Codex CLI:
 codex mcp add html-to-mp4 -- node "$PWD/mcp/server.mjs" "$PWD/media"
-codex mcp list
+# Claude Code CLI:
+claude mcp add html-to-mp4 -- node "$PWD/mcp/server.mjs" "$PWD/media"
 ```
 
 For Linux Chromium substitute this registration command:
@@ -25,15 +34,15 @@ For Linux Chromium substitute this registration command:
 codex mcp add html-to-mp4 --env CHROME_PATH=/usr/bin/chromium -- node "$PWD/mcp/server.mjs" "$PWD/media"
 ```
 
-For long renders add `tool_timeout_sec = 1800` inside the existing `[mcp_servers.html-to-mp4]` table in ~/.codex/config.toml. Start a fresh Codex session on the same machine. No HTTP endpoint or Vercel secret is required.
+For long renders add `tool_timeout_sec = 1800` inside the existing `[mcp_servers.html-to-mp4]` table in ~/.codex/config.toml. Start a fresh Codex or Claude session on the same machine. No HTTP endpoint or Vercel secret is required.
 
-Place a trusted standalone Canvas animation and its matching sound mix in media. Expose window.renderFrame(seconds) and window.durationSeconds in the HTML. Draw captions in the canvas. The adapter uses the first supported animation and the app's MP4 export. External libraries must be bundled. Network requests for automatic transcription are blocked in this mode. Use the web app for automatic SRT. The audio file should match the timeline duration.
+Place a trusted standalone HTML file (Canvas, Video, or CSS/SVG/DOM animation) and its optional sound mix in media. For Canvas timelines, expose `window.renderFrame(seconds)` and `window.durationSeconds`. External libraries must be bundled. Network requests for automatic transcription are blocked in local MCP mode. Use the web app for automatic SRT. The audio file should match the timeline duration.
 
-Example Codex request:
+Example Codex or Claude request:
 
-> Use html-to-mp4 render_video with html Studio.html, audio Mix.mp3, resolution 1080, fps 30 and aspectRatio 9:16. Return the generated MP4 path.
+> Use html-to-mp4 render_video with html Studio.html, audio Mix.mp3, resolution 1080, fps 30, aspectRatio 9:16 and speedPreset balanced. Return the generated MP4 path.
 
-Resolution strings are 480, 720 or 1080. FPS strings are 30 or 60. Aspect ratios are auto, 9:16 or 16:9. Defaults are 1080, 30 and portrait. The output is a new UUID-named file in media. Keep that directory dedicated to trusted projects. The server runs locally over stdio, launches a fresh sandboxed browser, and requires a system that permits Chrome sandboxing and WebCodecs. Do not run untrusted HTML.
+Resolution strings are `480`, `720` or `1080`. FPS strings are `30` or `60`. Aspect ratios are `auto`, `9:16` or `16:9`. Speed presets are `balanced`, `fast` or `quality`. Optional `durationSeconds` sets the length for DOM/HTML animations. The output is a new UUID-named file in media. Keep that directory dedicated to trusted projects. The server runs locally over stdio, launches a fresh sandboxed browser, and requires a system that permits Chrome sandboxing and WebCodecs. Do not run untrusted HTML.
 
 ## Test
 
@@ -49,15 +58,17 @@ This starts an MCP client and requests a 480p render. Set CHROME_PATH for Chromi
 ffmpeg -i input.mp4 -c:v copy -c:a aac -b:a 160k -movflags +faststart compatible.mp4
 ```
 
-## Hosted MCP for ChatGPT and Codex
+## Hosted MCP for ChatGPT, Claude and Codex
 
-[Connect MCP](https://html-to-mp4-pi.vercel.app/#connect) • [Video preview](https://html-to-mp4-pi.vercel.app/#preview)
+[Connect AI Tools](https://html-to-mp4-pi.vercel.app/#connect) • [Video preview](https://html-to-mp4-pi.vercel.app/#preview)
 
-Use https://html-to-mp4-pi.vercel.app/api/mcp with Streamable HTTP, no authentication. In ChatGPT web, use Settings → Apps → Advanced settings → Developer mode if your account allows it, then create an app with the endpoint. In Codex run:
+Use `https://html-to-mp4-pi.vercel.app/api/mcp` with Streamable HTTP, no authentication (CORS enabled for ChatGPT and Claude web origins). Open the **Connect AI** tab on the site for copy-paste configs for Codex CLI, Claude Code, Claude Desktop (`claude_desktop_config.json`), ChatGPT Web, and Cursor.
 
-    codex mcp add html-to-mp4-web --url https://html-to-mp4-pi.vercel.app/api/mcp
+- **Codex CLI:** `codex mcp add html-to-mp4-web --url https://html-to-mp4-pi.vercel.app/api/mcp`
+- **Claude Code:** `claude mcp add --transport http html-to-mp4-web https://html-to-mp4-pi.vercel.app/api/mcp`
 
-The hosted tools are stateless. open_video_player opens local file selection or previews a public HTTPS MP4/WebM. prepare_video takes small standalone HTML and returns a preview or converter link. Links encode the source in a compressed fragment (24,000 character payload limit). Never include credentials or confidential content. The service receives the tool input and does not store projects. The viewer reviews and accepts a link before loading scripts or media. Rendering and audio selection stay in the browser. Use the local adapter for unattended rendering.
+The hosted tools are stateless. `open_video_player` opens local file selection or previews a public HTTPS MP4/WebM. `prepare_video` takes small standalone HTML and returns a preview or converter link. Links encode the source in a compressed fragment (24,000 character payload limit). Never include credentials or confidential content. The service receives the tool input and does not store projects. The viewer reviews and accepts a link before loading scripts or media. Rendering and audio selection stay in the browser. Use the local adapter for unattended rendering.
+
 
 ## YouTube publishing
 

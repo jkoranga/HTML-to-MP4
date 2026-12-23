@@ -5,7 +5,7 @@
 <meta http-equiv="Content-Security-Policy" content="frame-src about:">
 <link rel="icon" href="./favicon.svg" type="image/svg+xml">
 <title>HTML to MP4 Converter | Video Export Studio</title>
-<meta name="description" content="Convert HTML animations and videos to MP4 in your browser. Set the resolution, aspect ratio, frame rate, and captions.">
+<meta name="description" content="Convert HTML animations, CSS/SVG pages, and videos to MP4 in your browser. Publish simultaneously to multiple YouTube channels.">
 <script>
   let preferredTheme;
   try { preferredTheme = localStorage.getItem('html-mp4-theme'); } catch {}
@@ -15,185 +15,287 @@
 <style>
   :root {
     color-scheme: light;
-    font-family: system-ui, sans-serif;
-    background: #f4f6fa;
-    color: #17243a;
-    --border: #d6dfeb;
-    --muted: #52637a;
+    font-family: system-ui, -apple-system, sans-serif;
+    background: #f3f6fb;
+    color: #162338;
+    --surface: #ffffff;
+    --surface-2: #f6f9ff;
+    --border: #d5dfec;
+    --muted: #51627a;
     --blue: #1d55b5;
+    --blue-soft: #e7efff;
+    --green: #147d4a;
+    --green-soft: #e4f8ee;
+    --red: #b42336;
+    --red-soft: #fff1f2;
+    --amber-bg: #fff2d8;
+    --amber-fg: #713900;
+    --radius: 0.85rem;
+    --shadow: 0 2px 10px #1623380d;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    background: #080b11;
+    color: #e8eef8;
+    --surface: #111620;
+    --surface-2: #0b0f17;
+    --border: #2a3446;
+    --muted: #9fadc4;
+    --blue: #3b74dc;
+    --blue-soft: #1a2740;
+    --green: #2ab673;
+    --green-soft: #122d22;
+    --red: #f26c7d;
+    --red-soft: #3a1d27;
+    --amber-bg: #362811;
+    --amber-fg: #f8d48b;
+    --shadow: 0 4px 18px #00000044;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; }
-  .site-header { background: #fff; border-bottom: 1px solid var(--border); }
-  .brand, main { width: min(calc(100% - 2rem), 64rem); margin: auto; }
-  .brand { display: flex; align-items: center; gap: 1rem; padding-block: 1.15rem; }
+  body { margin: 0; line-height: 1.45; }
+  .site-header { background: var(--surface); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 20; backdrop-filter: blur(8px); }
+  .brand, main { width: min(calc(100% - 2rem), 68rem); margin: auto; }
+  .brand { display: flex; align-items: center; gap: .85rem; padding-block: .85rem; flex-wrap: wrap; }
   .brand-home { display: grid; place-items: center; flex: none; border-radius: .6rem; }
-  .brand img { flex: none; width: 2.75rem; height: 2.75rem; }
+  .brand img { flex: none; width: 2.5rem; height: 2.5rem; }
   .brand-copy { flex: 1; min-width: 0; }
   .site-nav { display: flex; gap: .25rem; align-items: center; }
   #mobile-menu { display: none; width: 44px; padding: 0; flex: none; border: 1px solid var(--border); }
   #mobile-menu span { width: 18px; height: 2px; background: currentColor; box-shadow: 0 -6px currentColor, 0 6px currentColor; border-radius: 1px; }
-  .site-nav a { display: grid; place-items: center; min-height: 44px; padding: .5rem .75rem; border-radius: .5rem; color: inherit; font-size: .875rem; text-decoration: none; }
+  .site-nav a { display: grid; place-items: center; min-height: 40px; padding: .45rem .75rem; border-radius: .5rem; color: inherit; font-size: .875rem; font-weight: 550; text-decoration: none; white-space: nowrap; }
+  .site-nav a:hover { background: var(--surface-2); }
   .site-nav a[aria-current="page"] { background: var(--blue); color: #fff; font-weight: 650; }
-  #audio-to-srt { max-width: 38rem; margin-inline: auto; }
-  #audio-srt-form fieldset { grid-template-columns: 1fr; }
-  #audio-srt-status { margin: 0; }
-  #audio-srt-stop { width: auto; flex: none; }
-  h1 { margin: 0; font-size: clamp(1.25rem, 4vw, 1.8rem); line-height: 1.2; letter-spacing: -.025em; }
-  #theme-toggle { display: grid; place-items: center; flex: none; width: 44px; height: 44px; padding: 0; font: 1.45rem/1 system-ui, sans-serif; border: 1px solid var(--border); border-radius: 50%; }
-  h2 { margin: 0; font-size: 1.05rem; }
-  .panel-heading { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
-  #new-project { width: auto; font-size: .875rem; }
-  .html-upload { display: grid; gap: .4rem; }
-  .upload-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .45rem; align-items: center; }
-  #paste-html { font-size: .875rem; }
-  #html-code { width: 100%; min-height: 10rem; resize: vertical; font: .875rem/1.4 ui-monospace, monospace; color: inherit; background: Canvas; border: 1px solid var(--border); border-radius: .5rem; padding: .65rem; }
+  h1 { margin: 0; font-size: clamp(1.15rem, 3.5vw, 1.55rem); line-height: 1.2; letter-spacing: -.025em; }
+  h2 { margin: 0; font-size: 1.1rem; }
+  h3 { margin: 0; font-size: .975rem; }
   p, small { color: var(--muted); }
-  header p { margin: .2rem 0 0; font-size: .75rem; line-height: 1.35; }
-  main { padding-block: clamp(1.25rem, 5vw, 3rem); }
-  form, fieldset, .settings, .recovery, .panel { display: grid; gap: 1rem; }
+  header p { margin: .1rem 0 0; font-size: .75rem; line-height: 1.3; }
+  #theme-toggle { display: grid; place-items: center; flex: none; width: 40px; height: 40px; padding: 0; font: 1.35rem/1 system-ui, sans-serif; border: 1px solid var(--border); border-radius: 50%; }
+  main { padding-block: clamp(1rem, 4vw, 2.25rem); display: grid; gap: 1rem; }
+  form, fieldset, .settings, .recovery, .panel, .yt-card { display: grid; gap: .95rem; }
   fieldset { margin: 0; padding: 0; border: 0; min-width: 0; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); align-items: start; }
-  .panel, .progress { background: #fff; border: 1px solid var(--border); border-radius: .85rem; padding: clamp(1rem, 3vw, 1.5rem); box-shadow: 0 2px 5px #17243a0a; }
+  .panel, .progress, .yt-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: clamp(1rem, 2.6vw, 1.4rem); box-shadow: var(--shadow); }
+  .panel-heading { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
   .settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  label { display: grid; gap: .4rem; align-content: start; font-size: .925rem; font-weight: 650; }
-  label small, label span { font-weight: 400; }
-  input::file-selector-button { border: 0; border-radius: .35rem; background: #e7efff; color: #173f85; padding: .45rem .65rem; margin-right: .65rem; font: inherit; cursor: pointer; }
-  [type="file"] { background: #f6f9ff; border-style: dashed; }
-  :where(input, select, button, a, summary):focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+  .check-row { display: flex; align-items: center; gap: .55rem; font-size: .875rem; font-weight: 550; cursor: pointer; }
+  .check-row input[type="checkbox"] { width: 1.05rem; min-height: 0; height: 1.05rem; accent-color: var(--blue); cursor: pointer; }
+  #new-project { width: auto; font-size: .85rem; min-height: 36px; padding: .35rem .7rem; }
+  .html-upload { display: grid; gap: .45rem; }
+  .upload-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .45rem; align-items: stretch; }
+  #paste-html { font-size: .85rem; width: auto; }
+  #html-code { width: 100%; min-height: 11rem; resize: vertical; font: .85rem/1.4 ui-monospace, monospace; color: inherit; background: var(--surface-2); border: 1px solid var(--border); border-radius: .5rem; padding: .65rem; }
+  label { display: grid; gap: .35rem; align-content: start; font-size: .875rem; font-weight: 650; }
+  label small, label span.hint { font-weight: 400; font-size: .78rem; color: var(--muted); }
+  .label-row { display: flex; align-items: baseline; justify-content: space-between; gap: .5rem; }
+  .char-count { font-size: .75rem; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--muted); }
+  .char-count.over { color: var(--red); font-weight: 700; }
+  input::file-selector-button { border: 0; border-radius: .35rem; background: var(--blue-soft); color: var(--blue); font-weight: 600; padding: .42rem .7rem; margin-right: .65rem; font: inherit; cursor: pointer; }
+  :root[data-theme="dark"] input::file-selector-button { color: #c7dcff; }
+  [type="file"] { background: var(--surface-2); border-style: dashed; }
+  :where(input, select, button, a, summary, textarea):focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+
+  /* Drag-and-drop upload zones */
+  .dropzone {
+    position: relative; display: grid; gap: .45rem; padding: .85rem;
+    border: 1.5px dashed var(--border); border-radius: .75rem;
+    background: var(--surface-2); transition: border-color .15s, background .15s, transform .15s;
+  }
+  .dropzone:hover { border-color: var(--blue); }
+  .dropzone.is-dragover { border-color: var(--blue); background: var(--blue-soft); transform: scale(1.005); }
+  .dropzone input[type="file"] { border: 0; background: transparent; padding: .2rem 0; min-height: 36px; }
+  .dropzone-hint { font-size: .75rem; color: var(--muted); font-weight: 400; }
+
   .video-list { display: grid; gap: .35rem; }
   #video-count, #detection { margin: 0; }
   #exports { display: grid; gap: .5rem; padding: 0; margin: .85rem 0 0; list-style: none; }
   #exports .download { margin: 0; }
-  input, select, button, .download {
-    min-height: 44px; width: 100%; font: inherit; border-radius: .5rem; padding: .55rem .65rem;
+  input, select, button, .download, textarea {
+    min-height: 42px; width: 100%; font: inherit; border-radius: .5rem; padding: .5rem .7rem;
   }
-  input, select { min-width: 0; color: inherit; background: #fff; border: 1px solid #aebdd0; font-weight: 400; }
-  button, .download { background: var(--blue); color: #fff; font-weight: 750; border: 0; cursor: pointer; }
-  button:disabled { opacity: .55; cursor: wait; }
-  .progress { margin-top: 1rem; }
+  input, select, textarea { min-width: 0; color: inherit; background: var(--surface-2); border: 1px solid var(--border); font-weight: 400; }
+  button, .download { background: var(--blue); color: #fff; font-weight: 650; border: 0; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: .4rem; text-decoration: none; }
+  button:disabled { opacity: .55; cursor: not-allowed; }
+  .btn-sm { min-height: 34px; padding: .3rem .65rem; font-size: .8rem; width: auto; }
+  .secondary { background: var(--blue-soft); color: #1a3b72; border: 1px solid transparent; }
+  :root[data-theme="dark"] .secondary { background: #1e2636; color: #dbe6f8; border-color: var(--border); }
+  .danger-soft { background: var(--red-soft); color: var(--red); border: 1px solid var(--red); }
+  .badge { display: inline-flex; align-items: center; gap: .3rem; padding: .18rem .55rem; border-radius: 999px; font-size: .72rem; font-weight: 650; background: var(--blue-soft); color: var(--blue); }
+  :root[data-theme="dark"] .badge { color: #9fc2ff; }
+  .badge.ok { background: var(--green-soft); color: var(--green); }
+  .badge.warn { background: var(--amber-bg); color: var(--amber-fg); }
+  .badge.err { background: var(--red-soft); color: var(--red); }
+
+  .progress { margin-top: .5rem; }
   .progress-label { display: flex; justify-content: space-between; gap: .5rem; align-items: center; }
-  #status { margin: 0; overflow-wrap: anywhere; }
-  #percent { font-variant-numeric: tabular-nums; }
-  .progress { --progress-fill: #16804c; }
-  .progress-controls { display: flex; align-items: center; gap: .75rem; margin-top: .65rem; }
+  #status { margin: 0; overflow-wrap: anywhere; font-weight: 550; }
+  #percent { font-variant-numeric: tabular-nums; font-weight: 650; }
+  .progress { --progress-fill: var(--green); }
+  .progress-controls { display: flex; align-items: center; gap: .75rem; }
   .progress-controls progress { flex: 1; min-width: 0; margin: 0; }
-  #stop-render { width: auto; flex-shrink: 0; padding: .25rem .55rem; font-size: .875rem; background: #fff1f2; color: #a82637; border: 1px solid #c73a4e; }
-  progress { appearance: none; width: 100%; height: .75rem; margin-top: .65rem; border: 0; border-radius: .35rem; overflow: hidden; background: #e4ebf5; accent-color: var(--progress-fill); }
-  progress::-webkit-progress-bar { background: #e4ebf5; }
-  progress::-webkit-progress-value { background: var(--progress-fill); }
-  progress::-moz-progress-bar { background: var(--progress-fill); }
-  .progress[data-state="stopped"] { --progress-fill: #c73a4e; }
-  .progress[data-state="stopped"] progress { outline: 1px solid var(--progress-fill); }
-  [data-severity="error"], .progress[data-state="stopped"] :is(#status, #percent, #activity) { color: #ab2336; }
+  #stop-render, #audio-srt-stop { width: auto; flex-shrink: 0; padding: .25rem .7rem; font-size: .85rem; background: var(--red-soft); color: var(--red); border: 1px solid var(--red); }
+  progress { appearance: none; width: 100%; height: .65rem; border: 0; border-radius: 999px; overflow: hidden; background: var(--border); accent-color: var(--progress-fill); }
+  progress::-webkit-progress-bar { background: var(--border); border-radius: 999px; }
+  progress::-webkit-progress-value { background: var(--progress-fill); border-radius: 999px; transition: width .15s linear; }
+  progress::-moz-progress-bar { background: var(--progress-fill); border-radius: 999px; }
+  .progress[data-state="stopped"] { --progress-fill: var(--red); }
+  [data-severity="error"], .progress[data-state="stopped"] :is(#status, #percent, #activity) { color: var(--red); }
   #detection[data-severity="error"], .progress[data-state="stopped"] .progress-label {
-    background: #fff1f2; border-left: 3px solid #c73a4e; padding: .55rem .65rem; border-radius: .25rem;
+    background: var(--red-soft); border-left: 3px solid var(--red); padding: .55rem .65rem; border-radius: .35rem;
   }
-  #activity { display: block; margin-top: .45rem; font-variant-numeric: tabular-nums; }
-  #saved { display: block; margin-top: .45rem; }
-  #saved-sources { display: block; margin-top: .45rem; overflow-wrap: anywhere; }
-  .recovery { grid-template-columns: 1fr 1fr; margin-top: .9rem; }
+  #activity, #saved, #saved-sources { display: block; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .recovery { grid-template-columns: 1fr 1fr; }
   .recovery[data-single] { grid-template-columns: 1fr; }
-  .secondary { background: #eff4fb; color: #1e3e6d; }
-  #resume { background: #eef9f2; color: #115f37; border: 1px solid #16804c; }
-  #restart { background: #fff1f2; color: #a82637; border: 1px solid #c73a4e; }
-  .download { display: grid; place-items: center; margin-top: .85rem; text-decoration: none; }
-  .download.secondary { border: 1px solid #bccce0; }
-  #subtitle-preview { margin-top: .85rem; }
-  #subtitle-preview summary { cursor: pointer; }
-  dialog { width: min(calc(100% - 2rem), 27rem); padding: 1.25rem; border: 1px solid var(--border); border-radius: .85rem; }
-  dialog::backdrop { background: #090b10aa; }
-  .dialog-actions { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; }
-  #new-project-note { margin: 0; line-height: 1.5; }
-  .dialog-check { display: flex; align-items: center; gap: .5rem; }
+  #resume { background: var(--green-soft); color: var(--green); border: 1px solid var(--green); }
+  #restart { background: var(--red-soft); color: var(--red); border: 1px solid var(--red); }
+  .download { margin-top: .25rem; }
+  .download.secondary { border: 1px solid var(--border); }
+  .download-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .5rem; }
+  #subtitle-preview summary { cursor: pointer; font-weight: 600; }
+  #subtitle-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16rem; overflow: auto; background: var(--surface-2); padding: .65rem; border-radius: .5rem; border: 1px solid var(--border); }
+  dialog { width: min(calc(100% - 2rem), 32rem); padding: 1.35rem; border: 1px solid var(--border); border-radius: .95rem; background: var(--surface); color: inherit; box-shadow: 0 20px 60px #00000055; }
+  dialog::backdrop { background: #06090fb8; backdrop-filter: blur(3px); }
+  .dialog-actions { display: grid; grid-template-columns: 1fr 1fr; gap: .65rem; }
+  .dialog-check { display: flex; align-items: center; gap: .5rem; font-weight: 500; }
   .dialog-check input { width: 1rem; min-height: 0; height: 1rem; accent-color: var(--blue); }
-  #subtitle-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 16rem; overflow: auto; }
+  #yt-confirm-body { white-space: pre-wrap; background: var(--surface-2); border: 1px solid var(--border); border-radius: .6rem; padding: .85rem; font-size: .86rem; line-height: 1.5; max-height: 18rem; overflow: auto; }
   [hidden] { display: none !important; }
-  button:not(:disabled):hover, .download:hover { filter: brightness(.94); }
-  :root[data-theme="dark"] { color-scheme: dark; background: #090b10; color: #e8eef8; --border: #303a4b; --muted: #aeb9cb; --blue: #275fc2; }
-  :root[data-theme="dark"] :is(.site-header, .panel, .progress) { background: #11151d; }
-  :root[data-theme="dark"] :is(input, select) { background: #0b0f16; border-color: var(--border); }
-  :root[data-theme="dark"] .secondary, :root[data-theme="dark"] input::file-selector-button { background: #202837; color: #e8eef8; }
-  :root[data-theme="dark"] progress, :root[data-theme="dark"] progress::-webkit-progress-bar { background: #334158; }
-  :root[data-theme="dark"] :is(#stop-render, #restart, #detection[data-severity="error"], .progress[data-state="stopped"] .progress-label) { background: #3e202b; color: #ffb4bf; }
-  :root[data-theme="dark"] :is([data-severity="error"], .progress[data-state="stopped"] :is(#status, #percent, #activity)) { color: #ffb4bf; }
-  :root[data-theme="dark"] #resume { background: #193b2d; color: #b4f4cb; }
-  @media (max-width: 480px) { .brand { gap: .75rem; padding-block: .85rem; } }
-  @media (max-width: 680px) { fieldset { grid-template-columns: 1fr; } }
-  @media (max-width: 680px) {
+  button:not(:disabled):hover, .download:hover { filter: brightness(.95); }
+
+  /* Preview & Audio-SRT */
+  #audio-to-srt { max-width: 40rem; margin-inline: auto; width: 100%; }
+  #audio-srt-form fieldset { grid-template-columns: 1fr; }
+  #preview, #incoming { max-width: 52rem; margin: auto; width: 100%; }
+  #screen { background: #070d18; border-radius: .8rem; overflow: hidden; display: grid; place-items: center; min-height: 240px; color: #fff; }
+  #screen video, #screen iframe { width: 100%; height: min(60vh, 640px); border: 0; object-fit: contain; }
+  #empty { text-align: center; padding: 2rem; }
+  #empty strong { font-size: 3rem; color: #75dafa; display: block; }
+  #empty p { color: #c2d1e2; }
+  #last-render { width: auto; }
+  #source-review { white-space: pre-wrap; overflow-wrap: anywhere; padding: .85rem; border: 1px solid var(--border); border-radius: .6rem; max-height: 260px; overflow: auto; background: var(--surface-2); font-size: .82rem; }
+
+  /* Connect AI Tools Hub */
+  #connect { max-width: 56rem; margin: auto; width: 100%; gap: 1rem; }
+  .tab-bar { display: flex; flex-wrap: wrap; gap: .4rem; border-bottom: 1px solid var(--border); padding-bottom: .65rem; }
+  .tab-btn { width: auto; min-height: 36px; padding: .35rem .8rem; font-size: .85rem; border-radius: .5rem; background: var(--surface-2); color: inherit; border: 1px solid var(--border); }
+  .tab-btn[aria-selected="true"] { background: var(--blue); color: #fff; border-color: var(--blue); }
+  .code-card { display: grid; gap: .45rem; background: var(--surface-2); border: 1px solid var(--border); border-radius: .65rem; padding: .85rem; min-width: 0; }
+  .code-card-head { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+  .code-card pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; min-width: 0; max-width: 100%; font: .8rem/1.45 ui-monospace, SFMono-Regular, monospace; background: var(--surface); border: 1px solid var(--border); border-radius: .45rem; padding: .65rem; max-height: 16rem; overflow: auto; }
+  .connect-panel { display: grid; gap: .85rem; min-width: 0; }
+
+  /* YouTube Upload Studio */
+  #youtube { max-width: 60rem; margin: auto; width: 100%; display: grid; gap: 1rem; }
+  #youtube p { margin: 0; }
+  #youtube textarea { min-height: 6.5rem; resize: vertical; }
+  .upload-buttons { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
+  .upload-buttons button, .upload-buttons .download { width: auto; }
+  .yt-setup-steps { display: flex; flex-wrap: wrap; gap: .45rem; }
+  .yt-step { display: inline-flex; align-items: center; gap: .35rem; font-size: .78rem; font-weight: 600; padding: .28rem .65rem; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); }
+  .yt-step.done { background: var(--green-soft); border-color: var(--green); color: var(--green); }
+  #yt-connection-note { padding: .7rem .85rem; border-radius: .55rem; background: var(--amber-bg); color: var(--amber-fg); font-size: .875rem; line-height: 1.45; }
+  #yt-connection-note[data-ok="true"] { background: var(--green-soft); color: var(--green); }
+  #yt-handoff, #yt-recover { display: grid; gap: .6rem; padding: .85rem; border: 1px solid var(--border); border-radius: .65rem; background: var(--surface-2); }
+  #yt-channels-header { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+  #yt-channel-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(15.5rem, 1fr)); gap: .6rem; }
+  .yt-channel {
+    width: 100%; display: flex; align-items: center; gap: .65rem; text-align: left;
+    background: var(--surface-2); color: inherit; border: 1.5px solid var(--border);
+    border-radius: .7rem; padding: .6rem .75rem; font-weight: 550; cursor: pointer; justify-content: flex-start;
+  }
+  .yt-channel[aria-pressed="true"] { border-color: var(--blue); background: var(--blue-soft); box-shadow: inset 0 0 0 1px var(--blue); }
+  .yt-channel-check { flex: none; width: 1.05rem; height: 1.05rem; accent-color: var(--blue); pointer-events: none; margin: 0; }
+  .yt-avatar { flex: none; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; overflow: hidden; background: #263d5e; color: #fff; font-weight: 700; font-size: .95rem; }
+  .yt-avatar img { width: 100%; height: 100%; object-fit: cover; }
+  .yt-channel-meta { flex: 1; min-width: 0; display: grid; gap: .1rem; }
+  .yt-channel-name { font-size: .875rem; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .yt-channel-sub { font-size: .72rem; color: var(--muted); font-weight: 400; }
+  .yt-channel-disconnect { flex: none; width: auto; min-height: 28px; padding: .15rem .45rem; font-size: .7rem; border-radius: .35rem; background: transparent; color: var(--muted); border: 1px solid var(--border); }
+  .yt-channel-disconnect:hover { color: var(--red); border-color: var(--red); background: var(--red-soft); }
+
+  .yt-media-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .95rem; align-items: start; }
+  .yt-fields-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; }
+  .yt-title-chips { display: flex; flex-wrap: wrap; gap: .4rem; }
+  .yt-chip { width: auto; min-height: 30px; padding: .25rem .6rem; font-size: .76rem; font-weight: 550; border-radius: 999px; background: var(--surface-2); color: inherit; border: 1px solid var(--border); }
+  .yt-chip.active { background: var(--blue); color: #fff; border-color: var(--blue); }
+  #yt-thumbnail-preview { display: block; width: 100%; max-width: 17rem; aspect-ratio: 16/9; object-fit: cover; border: 1px solid var(--border); border-radius: .55rem; background: #0b0f16; }
+  #yt-upload-advanced { display: grid; gap: .8rem; border: 1px solid var(--border); border-radius: .7rem; padding: .85rem; background: var(--surface-2); }
+  #yt-upload-advanced summary { cursor: pointer; font-weight: 650; }
+  .yt-action-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; padding-top: .25rem; }
+  #yt-submit { min-width: 14rem; width: auto; padding-inline: 1.3rem; }
+  #yt-auto-panel { display: grid; gap: .55rem; padding: .85rem; border: 1px solid var(--border); border-radius: .65rem; background: var(--surface-2); }
+  #yt-auto-banner { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .5rem; padding: .7rem .95rem; border: 1px solid var(--border); border-radius: .7rem; background: var(--surface); }
+
+  /* Multi-Channel Upload Progress Window */
+  #yt-transfer { max-width: 60rem; margin: 0 auto; width: 100%; gap: .75rem; overflow-wrap: anywhere; border-inline-start: 4px solid var(--blue); }
+  #yt-transfer[data-state="success"] { border-inline-start-color: var(--green); }
+  #yt-transfer[data-state="error"] { border-inline-start-color: var(--red); }
+  #yt-transfer-heading { display: flex; align-items: center; justify-content: space-between; gap: .75rem; flex-wrap: wrap; }
+  #yt-elapsed, #yt-transfer-stats { font-variant-numeric: tabular-nums; }
+  #yt-transfer-list { display: grid; gap: .6rem; }
+  .yt-job-card { display: grid; gap: .45rem; padding: .75rem .85rem; border-radius: .65rem; border: 1px solid var(--border); background: var(--surface-2); }
+  .yt-job-card[data-state="success"] { border-color: var(--green); }
+  .yt-job-card[data-state="error"] { border-color: var(--red); }
+  .yt-job-top { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+  .yt-job-actions { display: flex; gap: .45rem; flex-wrap: wrap; }
+  .yt-job-actions .download { min-height: 32px; padding: .25rem .65rem; font-size: .78rem; width: auto; margin: 0; }
+  #youtube-output, #youtube-receipt { width: fit-content; margin: 0; padding-inline: .9rem; min-height: 34px; font-size: .82rem; }
+  #yt-status:empty { display: none; }
+  #yt-status { font-size: .875rem; color: var(--muted); padding: .5rem .75rem; border-radius: .5rem; background: var(--surface-2); border: 1px solid var(--border); }
+
+  @media (max-width: 720px) {
+    fieldset, .yt-media-grid, .yt-fields-grid { grid-template-columns: 1fr; }
     .brand { position: relative; }
     #mobile-menu { display: grid; place-items: center; }
-    .site-nav { display: none; position: absolute; top: calc(100% + .25rem); right: 0; z-index: 5; grid-template-columns: 1fr; padding: .4rem; min-width: 11rem; border: 1px solid var(--border); border-radius: .65rem; background: Canvas; }
+    .site-nav { display: none; position: absolute; top: calc(100% + .25rem); right: 0; z-index: 25; grid-template-columns: 1fr; padding: .4rem; min-width: 12rem; border: 1px solid var(--border); border-radius: .65rem; background: var(--surface); box-shadow: var(--shadow); }
     #mobile-menu[aria-expanded="true"] + .site-nav { display: grid; }
+    #yt-submit { width: 100%; }
   }
-  @media (max-width: 360px) { .settings { grid-template-columns: 1fr; } }
-  #screen{background:#070d18;border-radius:14px;overflow:hidden;display:grid;place-items:center;min-height:240px;color:white} #screen video,#screen iframe{width:100%;height:min(60vh,680px);border:0;object-fit:contain} #empty{text-align:center} #empty strong{font-size:3rem;color:#75dafa} #empty p{color:#c2d1e2} #connect code,#source-review{white-space:pre-wrap;overflow-wrap:anywhere;padding:1rem;border:1px solid var(--border);border-radius:10px;max-height:250px;overflow:auto} #connect h3,#connect p{margin:0} #last-render{width:auto} #preview,#connect,#incoming{max-width:48rem;margin:auto;grid-template-columns:minmax(0,1fr)} .brand{flex-wrap:wrap}
-
-  #youtube{max-width:48rem;margin:auto;grid-template-columns:minmax(0,1fr)}
-  #youtube form{gap:1rem} #youtube p{margin:0} #youtube textarea{min-height:6rem;width:100%;resize:vertical}
-  #youtube .upload-buttons{display:flex;gap:.5rem;flex-wrap:wrap} #youtube .upload-buttons button{width:auto}
-  #youtube summary{cursor:pointer}
-  #yt-transfer{max-width:48rem;margin:0 auto 1rem;gap:.6rem;overflow-wrap:anywhere}
-  #yt-transfer p{margin:0;line-height:1.45}
-  #yt-transfer[data-state="success"]{border-inline-start:.25rem solid #17865a}
-  #yt-transfer[data-state="error"]{border-inline-start:.25rem solid #bd493f}
-  #yt-transfer-heading{display:flex;align-items:baseline;justify-content:space-between;gap:1rem}
-  #yt-elapsed,#yt-transfer-stats{font-variant-numeric:tabular-nums}
-  #yt-progress{display:block;width:100%;margin:.25rem 0}
-  #youtube-output{width:fit-content;margin:0;padding-inline:1rem}
-  #youtube-receipt{width:fit-content;margin:0;padding-inline:1rem}
-  @media(max-width:360px){#youtube-output{width:100%}}
-  #yt-persistent{display:grid;gap:.7rem;border:1px solid var(--border);padding:1rem;border-radius:.8rem;overflow-wrap:anywhere;min-width:0}
-  #yt-connection-note{padding:.75rem;border-radius:.5rem;background:#fff2d8;color:#713900;line-height:1.45}
-  #yt-connection-note[data-ok="true"]{background:#ddf8ec;color:#125235}
-  #yt-handoff,#yt-recover{display:grid;gap:.6rem}
-  #yt-handoff input,#yt-recover input{width:100%;max-width:100%}
-  #yt-auto-panel{display:grid;gap:.6rem;padding:.85rem;border:1px solid var(--border);border-radius:.65rem}
-  #yt-auto-panel h3{margin:0;font-size:1rem}
-  #yt-auto-banner{display:grid;gap:.35rem;padding:.85rem;margin:0 0 .75rem;border:1px solid var(--border);border-radius:.65rem;overflow-wrap:anywhere}
-  #yt-persistent h3{margin:0;font-size:1rem}
-  #yt-persistent p,#yt-persistent small{line-height:1.5}
-  #yt-persistent summary{font-weight:600}
-  #yt-channels h3{margin:0 0 .75rem}
-  #yt-channel-list{display:grid;gap:.6rem}
-  #yt-channel-list .yt-channel{width:100%;display:flex;align-items:center;gap:.8rem;text-align:left;background:Canvas;color:CanvasText;border:1px solid var(--border);border-radius:.75rem;padding:.65rem .8rem}
-  #yt-channel-list .yt-channel[aria-pressed="true"]{border-color:var(--blue);box-shadow:inset 0 0 0 1px var(--blue)}
-  .yt-avatar{flex:none;display:grid;place-items:center;width:44px;height:44px;border-radius:50%;overflow:hidden;background:#263d5e;color:#fff}
-  .yt-avatar img{width:100%;height:100%;object-fit:cover}
-  .yt-channel-name{flex:1;min-width:0;overflow-wrap:anywhere}
-  .yt-channel-action{font-size:.75rem;font-weight:650;color:var(--muted);text-align:right}
-  #yt-thumbnail-preview{display:block;width:min(100%,18rem);aspect-ratio:16/9;object-fit:cover;border:1px solid var(--border);border-radius:.6rem;background:#0b0f16}
-  #yt-upload-advanced{display:grid;gap:1rem;border:1px solid var(--border);border-radius:.7rem;padding:.85rem}
-  #yt-upload-advanced summary{cursor:pointer;font-weight:650}
+  @media (max-width: 380px) { .settings { grid-template-columns: 1fr; } .upload-actions { grid-template-columns: 1fr; } }
 </style>
 <header class="site-header" id="home">
   <div class="brand">
-    <a class="brand-home" href="#home" aria-label="Home"><img src="./favicon.svg" alt="" width="48" height="48"></a>
+    <a class="brand-home" href="#home" aria-label="Home"><img src="./favicon.svg" alt="" width="40" height="40"></a>
     <div class="brand-copy">
       <h1>HTML to MP4</h1>
-      <p>Convert HTML to video.</p>
+      <p>Render any HTML, CSS, SVG or Canvas to MP4 · Multi-channel YouTube Studio</p>
     </div>
     <button type="button" id="theme-toggle" class="secondary" aria-label="Switch to light theme" title="Switch to light theme"><span aria-hidden="true">☀</span></button>
     <button type="button" id="mobile-menu" class="secondary" aria-label="Menu" aria-expanded="false" aria-controls="site-navigation"><span aria-hidden="true"></span></button>
     <nav class="site-nav" id="site-navigation" aria-label="Main navigation">
-      <a href="#home" aria-current="page">Home</a>
-      <a href="#audio-to-srt">Audio to SRT File</a>
-      <a href="#preview">Video preview</a><a href="#connect">Connect MCP</a><a href="#youtube">YouTube upload</a>
+      <a href="#home" aria-current="page">Converter</a>
+      <a href="#audio-to-srt">Audio to SRT</a>
+      <a href="#preview">Preview</a>
+      <a href="#youtube">YouTube Upload</a>
+      <a href="#connect">Connect AI</a>
     </nav>
   </div>
 </header>
 <main>
+  <!-- Multi-channel live upload progress window -->
   <section id="yt-transfer" class="panel" aria-labelledby="yt-transfer-title" hidden>
     <div id="yt-transfer-heading">
-      <h2 id="yt-transfer-title" role="status">YouTube upload</h2>
-      <small id="yt-elapsed" aria-label="Elapsed upload time"></small>
+      <div style="display:flex;align-items:center;gap:.55rem;flex-wrap:wrap">
+        <h2 id="yt-transfer-title" role="status">YouTube upload</h2>
+        <span id="yt-transfer-badge" class="badge">Active</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:.5rem">
+        <small id="yt-elapsed" aria-label="Elapsed upload time"></small>
+        <button type="button" id="yt-transfer-close" class="secondary btn-sm" hidden>Close</button>
+      </div>
     </div>
     <p id="yt-transfer-video"></p>
-    <progress id="yt-progress" max="100" value="0" aria-label="YouTube upload progress"></progress>
+    <progress id="yt-progress" max="100" value="0" aria-label="Overall YouTube upload progress"></progress>
     <small id="yt-transfer-stats"></small>
+    <div id="yt-transfer-list"></div>
     <p id="yt-transfer-result" role="status" hidden></p>
-    <a id="youtube-output" class="download" hidden target="_blank" rel="noopener">Open in YouTube Studio</a>
-    <a id="youtube-receipt" class="download secondary" hidden download="YouTube-Receipt.json">Download YouTube receipt</a>
+    <div class="upload-buttons">
+      <a id="youtube-output" class="download" hidden target="_blank" rel="noopener">Open in YouTube Studio</a>
+      <a id="youtube-receipt" class="download secondary" hidden download="YouTube-Receipt.json">Download receipt</a>
+      <button type="button" id="yt-receipts-all" class="secondary btn-sm" hidden>Download all receipts</button>
+    </div>
   </section>
+
+  <!-- Video & HTML preview -->
   <section id="preview" class="panel" hidden>
     <div class="panel-heading"><h2>Video preview</h2><button id="last-render" class="secondary" hidden>Play latest render</button></div>
     <div id="screen">
@@ -202,141 +304,304 @@
       <iframe id="stage" title="Animation preview" sandbox="allow-scripts" referrerpolicy="no-referrer" hidden></iframe>
     </div>
     <small id="media-status" role="status">Files play locally in your browser.</small>
-    <label>Open a file<input type="file" id="preview-file" accept="video/*,.html,.htm"></label>
+    <label class="dropzone">Open or drop a video / HTML file
+      <input type="file" id="preview-file" accept="video/*,.html,.htm">
+      <span class="dropzone-hint">Supports MP4, WebM, MOV, and standalone HTML animations</span>
+    </label>
     <button id="to-export" hidden>Use HTML in converter</button>
   </section>
+
+  <!-- Connect AI Tools Hub: Codex, Claude Code, Claude Desktop, ChatGPT, Generic -->
   <section id="connect" class="panel" hidden>
-    <h2>Connect ChatGPT or Codex</h2>
-    <label>Streamable HTTP endpoint<input readonly id="endpoint" value="https://html-to-mp4-pi.vercel.app/api/mcp"></label>
-    <button id="copy-endpoint">Copy MCP URL</button>
-    <h3>ChatGPT</h3>
-    <p>On the web, open Settings → Apps. If available, enable Developer mode under Advanced settings. Create an app using the URL above and choose No authentication. Enable it in a chat.</p>
-    <h3>Codex CLI</h3><code>codex mcp add html-to-mp4-web --url https://html-to-mp4-pi.vercel.app/api/mcp</code>
-    <p>Ask for a video preview or a Studio HTML export link. Open the link, review the project and render in your browser. Use only non-sensitive content. Links contain the project. For large files or narration, select files locally.</p>
+    <div class="panel-heading">
+      <div>
+        <h2>Connect AI Tools (MCP)</h2>
+        <small>One-click commands and configs for Codex, Claude Code, Claude Desktop, ChatGPT &amp; Cursor.</small>
+      </div>
+      <span class="badge ok">Stateless HTTP + Local stdio</span>
+    </div>
+    <div class="yt-fields-grid">
+      <label>Hosted MCP URL (no auth required)
+        <input readonly id="endpoint" value="https://html-to-mp4-pi.vercel.app/api/mcp">
+      </label>
+      <label>Your local repo path (for local rendering &amp; uploads)
+        <input id="mcp-local-path" value="/path/to/HTML-to-MP4" spellcheck="false" autocomplete="off">
+      </label>
+    </div>
+    <div class="upload-buttons">
+      <button id="copy-endpoint" type="button" class="btn-sm">Copy MCP URL</button>
+      <button id="copy-mcp-json" type="button" class="secondary btn-sm">Download mcp.json</button>
+    </div>
+    <div class="tab-bar" role="tablist" aria-label="AI client instructions">
+      <button type="button" class="tab-btn" role="tab" data-tab="codex" aria-selected="true">Codex CLI</button>
+      <button type="button" class="tab-btn" role="tab" data-tab="claude-code" aria-selected="false">Claude Code</button>
+      <button type="button" class="tab-btn" role="tab" data-tab="claude-desktop" aria-selected="false">Claude Desktop</button>
+      <button type="button" class="tab-btn" role="tab" data-tab="chatgpt" aria-selected="false">ChatGPT Web</button>
+      <button type="button" class="tab-btn" role="tab" data-tab="cursor" aria-selected="false">Cursor / JSON</button>
+    </div>
+
+    <div class="connect-panel" data-panel="codex">
+      <div class="code-card">
+        <div class="code-card-head"><strong>Hosted MCP (Quick preview &amp; YouTube handoff)</strong><button type="button" class="secondary btn-sm copy-btn" data-copy="codex-http">Copy</button></div>
+        <pre id="codex-http"></pre>
+      </div>
+      <div class="code-card">
+        <div class="code-card-head"><strong>Local MCP (Unattended HTML/Canvas rendering + private YouTube upload)</strong><button type="button" class="secondary btn-sm copy-btn" data-copy="codex-local">Copy</button></div>
+        <pre id="codex-local"></pre>
+      </div>
+      <small>For multi-channel uploads, copy your <strong>Multi-channel automation key</strong> on the YouTube Upload page and set <code>YOUTUBE_UPLOAD_KEY</code> in your environment.</small>
+    </div>
+
+    <div class="connect-panel" data-panel="claude-code" hidden>
+      <div class="code-card">
+        <div class="code-card-head"><strong>Hosted HTTP MCP</strong><button type="button" class="secondary btn-sm copy-btn" data-copy="claude-code-http">Copy</button></div>
+        <pre id="claude-code-http"></pre>
+      </div>
+      <div class="code-card">
+        <div class="code-card-head"><strong>Local stdio MCP (full rendering &amp; multi-channel upload)</strong><button type="button" class="secondary btn-sm copy-btn" data-copy="claude-code-local">Copy</button></div>
+        <pre id="claude-code-local"></pre>
+      </div>
+    </div>
+
+    <div class="connect-panel" data-panel="claude-desktop" hidden>
+      <p>Paste this into <code>claude_desktop_config.json</code> (macOS: <code>~/Library/Application Support/Claude/</code>, Windows: <code>%APPDATA%\Claude\</code>) and restart Claude Desktop. For remote Connectors in Claude web, add the Hosted MCP URL directly.</p>
+      <div class="code-card">
+        <div class="code-card-head"><strong>claude_desktop_config.json</strong><button type="button" class="secondary btn-sm copy-btn" data-copy="claude-desktop-json">Copy JSON</button></div>
+        <pre id="claude-desktop-json"></pre>
+      </div>
+    </div>
+
+    <div class="connect-panel" data-panel="chatgpt" hidden>
+      <p>On ChatGPT web, open <strong>Settings → Apps → Advanced settings</strong>, enable <strong>Developer mode</strong> (if available on your plan), then create a custom app with:</p>
+      <div class="code-card">
+        <div class="code-card-head"><strong>Endpoint URL (Authentication: None)</strong><button type="button" class="secondary btn-sm copy-btn" data-copy="chatgpt-url">Copy</button></div>
+        <pre id="chatgpt-url"></pre>
+      </div>
+      <small>Available tools: <code>open_video_player</code>, <code>prepare_video</code>, and <code>prepare_youtube_upload</code>. Never pass credentials in public links.</small>
+    </div>
+
+    <div class="connect-panel" data-panel="cursor" hidden>
+      <p>Use this standard <code>mcpServers</code> block for Cursor, Windsurf, Cline, or any MCP-compatible client.</p>
+      <div class="code-card">
+        <div class="code-card-head"><strong>mcp.json</strong><button type="button" class="secondary btn-sm copy-btn" data-copy="generic-mcp-json">Copy JSON</button></div>
+        <pre id="generic-mcp-json"></pre>
+      </div>
+    </div>
   </section>
+
+  <!-- Shared project confirmation -->
   <section id="incoming" class="panel" hidden>
     <h2>Shared project</h2><p id="shared-note">Only open content you trust. HTML projects run scripts inside a sandbox.</p>
     <details><summary>Inspect source</summary><pre id="source-review"></pre></details>
-    <button id="accept-project" disabled>Open project</button><a href="#home">Cancel</a>
+    <div class="upload-buttons">
+      <button id="accept-project" disabled>Open project</button>
+      <a class="download secondary" href="#home">Cancel</a>
+    </div>
   </section>
-  <section id="youtube" class="panel" aria-labelledby="youtube-title" hidden>
-    <h2 id="youtube-title">YouTube upload</h2>
-    <section id="yt-persistent" hidden>
-      <h3>Private upload automation</h3>
+
+  <!-- YouTube Multi-Channel Upload Studio -->
+  <section id="youtube" aria-labelledby="youtube-title" hidden>
+    <div class="panel-heading">
+      <div>
+        <h2 id="youtube-title">YouTube Upload Studio</h2>
+        <small>One-time setup · Connect multiple channels and publish to all of them at once.</small>
+      </div>
+      <span id="yt-selected-count" class="badge">0 channels selected</span>
+    </div>
+
+    <!-- Card 1: One-Time Setup & Multi-Channel Manager -->
+    <section id="yt-persistent" class="yt-card" hidden>
+      <div class="panel-heading">
+        <h3>1 · One-time setup &amp; connected channels</h3>
+        <div class="yt-setup-steps">
+          <span class="yt-step" id="yt-step-connect">1. Connect channel</span>
+          <span class="yt-step" id="yt-step-select">2. Select target(s)</span>
+          <span class="yt-step" id="yt-step-ready">3. Ready to publish</span>
+        </div>
+      </div>
       <div id="yt-connection-note" role="status" hidden></div>
       <p id="yt-server-state" role="status"></p>
       <div class="upload-buttons">
-        <button type="button" id="yt-save-channel" hidden>Connect for private uploads</button>
-        <button type="button" id="yt-key" class="secondary" hidden>Copy automation key</button>
-        <button type="button" id="yt-forget" class="secondary" hidden>Disconnect saved channel</button>
+        <button type="button" id="yt-save-channel" hidden>Connect YouTube channel (one-time)</button>
+        <button id="yt-connect" type="button" class="secondary">Add temporary channel</button>
+        <button type="button" id="yt-multi-key" class="secondary" hidden>Copy multi-channel AI key</button>
+        <button type="button" id="yt-key" class="secondary" hidden>Copy single-channel key</button>
+        <button type="button" id="yt-forget" class="secondary" hidden>Disconnect channel</button>
+        <button hidden id="yt-disconnect" type="button" class="secondary">Disconnect temporary</button>
       </div>
+      <details id="yt-setup">
+        <summary>Custom Google OAuth setup (self-hosted only)</summary>
+        <p>Create a Google Cloud Web application OAuth client with YouTube Data API v3 enabled. Add this origin to authorized JavaScript origins and enter the public client ID.</p>
+        <label>OAuth client ID<input id="yt-client" type="text" placeholder="….apps.googleusercontent.com" autocomplete="off"></label>
+      </details>
       <div id="yt-handoff" hidden>
-        <small>If your phone switches browsers during Google sign-in, use this recovery code on the page Google opens. It expires in 10 minutes.</small>
+        <small>If your phone switches browsers during Google sign-in, copy this recovery code first. It expires in 10 minutes.</small>
         <label id="yt-code-fallback" hidden>Recovery code<input id="yt-code-value" readonly autocomplete="off"></label>
         <div class="upload-buttons">
-          <button type="button" id="yt-copy-recovery" class="secondary">Copy recovery code</button>
-          <button type="button" id="yt-google-continue">Continue to Google</button>
+          <button type="button" id="yt-copy-recovery" class="secondary btn-sm">Copy recovery code</button>
+          <button type="button" id="yt-google-continue" class="btn-sm">Continue to Google</button>
         </div>
       </div>
       <form id="yt-recover" hidden>
         <label>Recovery code<input id="yt-recovery-code" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" maxlength="1029" required></label>
-        <button type="submit" id="yt-complete-recovery">Complete connection</button>
+        <button type="submit" id="yt-complete-recovery" class="btn-sm">Complete connection</button>
       </form>
-      <small id="yt-key-note" hidden>For a trusted local worker only. Store the key as YOUTUBE_UPLOAD_KEY. It can upload private videos for up to 90 days. Keep it out of chat and project files.</small>
+      <p id="yt-account" role="status"></p>
+      <section id="yt-channels" aria-labelledby="yt-channels-title" hidden>
+        <div id="yt-channels-header">
+          <h3 id="yt-channels-title">Connected channels (select one or all to upload simultaneously)</h3>
+          <div class="upload-buttons">
+            <button type="button" id="yt-select-all" class="secondary btn-sm">Select all</button>
+            <button type="button" id="yt-clear-channels" class="secondary btn-sm">Clear</button>
+          </div>
+        </div>
+        <div id="yt-channel-list" role="group" aria-label="Upload channels"></div>
+      </section>
+      <small id="yt-key-note" hidden>For trusted local Codex/Claude workers only. Store as <code>YOUTUBE_UPLOAD_KEY</code>. Keys allow private uploads only for up to 1 year (unless Google expires/revokes access). Never paste keys into chat or git.</small>
       <details id="yt-owner" hidden>
-        <summary>Finish server setup</summary>
-        <p>Add <code>https://html-to-mp4-pi.vercel.app/api/youtube</code> as an authorized redirect URI in the existing Google web client. In Vercel, save its secret as <code>YOUTUBE_CLIENT_SECRET</code> in Production, mark it Sensitive and redeploy. Keep secrets out of this form.</p>
+        <summary>Finish server setup (one-time admin)</summary>
+        <p>Add <code>https://html-to-mp4-pi.vercel.app/api/youtube</code> as an authorized redirect URI in Google Cloud, connect a private Vercel Blob store (<code>BLOB_READ_WRITE_TOKEN</code>), and set <code>YOUTUBE_CLIENT_SECRET</code> + <code>YOUTUBE_ENCRYPTION_KEY</code> in Production.</p>
       </details>
     </section>
-    <details id="yt-setup">
-      <summary>Google OAuth setup</summary>
-      <p>Create a Google Cloud Web application OAuth client with the YouTube Data API v3 enabled. Add this site as an authorized JavaScript origin. Enter the public client ID here.</p>
-      <label>OAuth client ID<input id="yt-client" type="text" placeholder="….apps.googleusercontent.com" autocomplete="off"></label>
-    </details>
-    <div class="upload-buttons"><button id="yt-connect" type="button">Connect YouTube</button><button hidden id="yt-disconnect" type="button" class="secondary">Disconnect</button></div>
-    <p id="yt-account" role="status">YouTube is disconnected.</p>
-    <section id="yt-channels" aria-labelledby="yt-channels-title" hidden>
-      <h3 id="yt-channels-title">Connected channels</h3>
-      <div id="yt-channel-list" role="group" aria-label="Upload channel"></div>
-    </section>
-    <form id="yt-form">
-      <label>MP4 file<input id="yt-file" type="file" accept=".mp4,video/mp4"></label>
-      <button id="yt-render" type="button" class="secondary" hidden>Use latest render</button>
-      <small id="yt-selected">Select an MP4 or use your latest render.</small>
-      <label>Episode ID (optional)<input id="yt-episodeId" maxlength="120" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,119}" placeholder="Auto-generated from the MP4 SHA-256 hash">
-        <small>Used to prevent the same episode from being uploaded twice.</small></label>
-      <label>Import video metadata<input id="yt-import" type="file" accept=".txt,.json,text/plain,application/json"></label>
-      <label>Alternate titles<select id="yt-options"><option value="">Choose an imported title</option></select></label>
-      <label>Title<input id="yt-title" maxlength="100" required></label>
-      <label>Description<textarea id="yt-description" maxlength="5000"></textarea></label>
-      <label>Hashtags<input id="yt-hashtags" placeholder="#HowThingsWork #Shorts"></label>
-      <label>YouTube tags<input id="yt-tags" placeholder="engineering animation, how things work"></label>
-      <label>Related video ID (optional)<input id="yt-relatedVideo" placeholder="11-character YouTube video ID" maxlength="11">
-        <small>Adds a watch link to the description. The Shorts Related video control must be set in YouTube Studio.</small>
-      </label>
-      <div class="upload-buttons"><button id="yt-load-playlists" type="button" class="secondary">Load channel playlists</button></div>
-      <label>Add to playlist<select id="yt-playlist"><option value="">Do not add to a playlist</option></select>
-        <small>Requires a saved channel with YouTube playlist permission. Use Renew Google access above if needed.</small>
-      </label>
-      <label>Thumbnail (optional)<input id="yt-thumbnail" type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png">
-        <small>JPG or PNG, up to 2 MiB. It is attached automatically after the video upload.</small>
-      </label>
-      <img id="yt-thumbnail-preview" alt="Thumbnail preview" hidden>
-      <small id="yt-thumbnail-selected">No thumbnail selected.</small>
-      <details id="yt-upload-advanced">
-        <summary>Advanced YouTube settings</summary>
-        <label>Category<select id="yt-categoryId">
-          <option value="28" selected>Science &amp; Technology</option>
-          <option value="27">Education</option><option value="22">People &amp; Blogs</option>
-          <option value="24">Entertainment</option><option value="10">Music</option>
-        </select></label>
-        <label>Title and description language<select id="yt-defaultLanguage">
-          <option value="en" selected>English</option><option value="hi">Hindi</option>
-        </select></label>
-        <label>Audio language<select id="yt-defaultAudioLanguage">
-          <option value="en" selected>English</option><option value="hi">Hindi</option>
-        </select></label>
-        <label>Altered or synthetic content<select id="yt-containsSyntheticMedia">
-          <option value="false" selected>No — stylized animation / normal narration</option>
-          <option value="true">Yes — realistic altered or synthetic content</option>
-        </select></label>
-        <label>License<select id="yt-license"><option value="youtube" selected>Standard YouTube License</option><option value="creativeCommon">Creative Commons</option></select></label>
-        <label>Embedding<select id="yt-embeddable"><option value="true" selected>Allow embedding</option><option value="false">Do not allow embedding</option></select></label>
-        <label>Public statistics<select id="yt-publicStatsViewable"><option value="true" selected>Show public statistics</option><option value="false">Hide public statistics</option></select></label>
-      </details>
-      <label>Upload destination<select id="yt-mode">
-        <option value="private">Private upload</option><option value="draft">Local draft</option>
-        <option value="scheduled">Schedule public release</option>
-        <option value="unlisted">Unlisted upload</option><option value="public">Publish now</option>
-      </select><small>Local drafts stay on this device. Scheduling uploads privately now and lets YouTube publish at your chosen time.</small></label>
-      <label id="yt-schedule-field" hidden>Publish date and time (your local time)
-        <input id="yt-publishAt" type="datetime-local">
-        <small>The video uploads as private, then YouTube publishes it at this time.</small>
-      </label>
-      <label>Audience<select id="yt-audience" required>
-        <option value="general" selected>No, it’s not made for kids</option>
-        <option value="kids">Yes, it’s made for kids</option>
-      </select></label>
-      <div class="upload-buttons">
-        <button type="submit" id="yt-submit">Upload as private</button>
-        <button type="button" id="yt-arm" class="secondary">Arm upload after next render</button>
-        <button type="button" id="yt-cancel" class="secondary" hidden>Cancel automation</button>
-      </div>
-      <section id="yt-auto-panel" aria-labelledby="yt-auto-title" hidden>
-        <h3 id="yt-auto-title">Automatic private uploads</h3>
-        <p id="yt-auto-state" role="status"></p>
-        <div class="upload-buttons">
-          <button type="button" id="yt-auto-enable" class="secondary">Enable for future renders</button>
-          <button type="button" id="yt-auto-off" class="secondary" hidden>Turn off automatic uploads</button>
+
+    <form id="yt-form" style="gap:1rem">
+      <!-- Card 2: Media & Thumbnail -->
+      <section class="yt-card">
+        <h3>2 · Video file &amp; thumbnail</h3>
+        <div class="yt-media-grid">
+          <div style="display:grid;gap:.55rem">
+            <label class="dropzone">MP4 video file
+              <input id="yt-file" type="file" accept=".mp4,video/mp4">
+              <span class="dropzone-hint">Drop an MP4 here or browse your device</span>
+            </label>
+            <div class="upload-buttons">
+              <button id="yt-render" type="button" class="secondary btn-sm" hidden>Use latest render</button>
+              <small id="yt-selected">No MP4 selected yet.</small>
+            </div>
+          </div>
+          <div style="display:grid;gap:.55rem">
+            <label class="dropzone">Thumbnail image (optional)
+              <input id="yt-thumbnail" type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png">
+              <span class="dropzone-hint">JPG/PNG up to 2 MiB · auto-generated from frame if blank</span>
+            </label>
+            <img id="yt-thumbnail-preview" alt="Thumbnail preview" hidden>
+            <small id="yt-thumbnail-selected">No custom thumbnail selected.</small>
+          </div>
         </div>
       </section>
+
+      <!-- Card 3: Metadata & Publishing Options -->
+      <section class="yt-card">
+        <div class="panel-heading">
+          <h3>3 · Video details &amp; publishing</h3>
+          <label class="btn-sm secondary" style="display:inline-flex;align-items:center;gap:.4rem;cursor:pointer;margin:0">
+            Import .txt / .json
+            <input id="yt-import" type="file" accept=".txt,.json,text/plain,application/json" hidden>
+          </label>
+        </div>
+        <div id="yt-title-chips" class="yt-title-chips" hidden></div>
+        <label hidden>Alternate titles<select id="yt-options"><option value="">Choose an imported title</option></select></label>
+        <label>
+          <span class="label-row"><span>Title</span><span class="char-count" id="yt-title-count">0 / 100</span></span>
+          <input id="yt-title" maxlength="100" placeholder="Enter a compelling video title" required>
+        </label>
+        <label>
+          <span class="label-row"><span>Description</span><span class="char-count" id="yt-desc-count">0 / 5000</span></span>
+          <textarea id="yt-description" maxlength="5000" placeholder="Write your video description…"></textarea>
+        </label>
+        <div class="yt-fields-grid">
+          <label>
+            <span class="label-row"><span>Hashtags</span><span class="char-count" id="yt-hashtag-count">0 / 60</span></span>
+            <input id="yt-hashtags" placeholder="#HowThingsWork #Shorts">
+          </label>
+          <label>
+            <span class="label-row"><span>YouTube tags (comma-separated)</span><span class="char-count" id="yt-tag-count">0 / 500</span></span>
+            <input id="yt-tags" placeholder="engineering animation, how things work">
+          </label>
+          <label>Upload destination
+            <select id="yt-mode">
+              <option value="private">Private upload</option>
+              <option value="draft">Local draft</option>
+              <option value="scheduled">Schedule public release</option>
+              <option value="unlisted">Unlisted upload</option>
+              <option value="public">Publish now</option>
+            </select>
+          </label>
+          <label>Audience
+            <select id="yt-audience" required>
+              <option value="general" selected>No, it’s not made for kids</option>
+              <option value="kids">Yes, it’s made for kids</option>
+            </select>
+          </label>
+          <label id="yt-schedule-field" hidden>Publish date and time (local time)
+            <input id="yt-publishAt" type="datetime-local">
+          </label>
+          <label>Episode ID (optional duplicate guard)
+            <input id="yt-episodeId" maxlength="120" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,119}" placeholder="Auto-generated from MP4 SHA-256">
+          </label>
+          <label>Related video ID (optional)
+            <input id="yt-relatedVideo" placeholder="11-character YouTube video ID" maxlength="11">
+          </label>
+          <div style="display:grid;gap:.35rem;align-content:end">
+            <label>Add to playlist
+              <select id="yt-playlist"><option value="">Do not add to a playlist</option></select>
+            </label>
+            <button id="yt-load-playlists" type="button" class="secondary btn-sm">Load channel playlists</button>
+          </div>
+        </div>
+        <details id="yt-upload-advanced">
+          <summary>Advanced YouTube settings</summary>
+          <div class="yt-fields-grid">
+            <label>Category<select id="yt-categoryId">
+              <option value="28" selected>Science &amp; Technology</option>
+              <option value="27">Education</option><option value="22">People &amp; Blogs</option>
+              <option value="24">Entertainment</option><option value="10">Music</option>
+            </select></label>
+            <label>Title &amp; description language<select id="yt-defaultLanguage">
+              <option value="en" selected>English</option><option value="hi">Hindi</option>
+            </select></label>
+            <label>Audio language<select id="yt-defaultAudioLanguage">
+              <option value="en" selected>English</option><option value="hi">Hindi</option>
+            </select></label>
+            <label>Altered or synthetic content<select id="yt-containsSyntheticMedia">
+              <option value="false" selected>No — stylized animation / normal narration</option>
+              <option value="true">Yes — realistic altered or synthetic content</option>
+            </select></label>
+            <label>License<select id="yt-license"><option value="youtube" selected>Standard YouTube License</option><option value="creativeCommon">Creative Commons</option></select></label>
+            <label>Embedding<select id="yt-embeddable"><option value="true" selected>Allow embedding</option><option value="false">Do not allow embedding</option></select></label>
+            <label>Public statistics<select id="yt-publicStatsViewable"><option value="true" selected>Show public statistics</option><option value="false">Hide public statistics</option></select></label>
+          </div>
+        </details>
+      </section>
+
+      <!-- Card 4: Publish Actions & Automation -->
+      <section class="yt-card">
+        <div class="yt-action-bar">
+          <div class="upload-buttons">
+            <button type="submit" id="yt-submit">Upload as private</button>
+            <button type="button" id="yt-arm" class="secondary">Arm next render</button>
+            <button type="button" id="yt-cancel" class="secondary" hidden>Cancel armed</button>
+          </div>
+          <small id="yt-target-summary">Select channel(s) above before uploading.</small>
+        </div>
+        <section id="yt-auto-panel" aria-labelledby="yt-auto-title" hidden>
+          <h3 id="yt-auto-title">Automatic private uploads for future renders</h3>
+          <p id="yt-auto-state" role="status"></p>
+          <div class="upload-buttons">
+            <button type="button" id="yt-auto-enable" class="secondary btn-sm">Enable for future renders</button>
+            <button type="button" id="yt-auto-off" class="secondary btn-sm" hidden>Turn off automatic uploads</button>
+          </div>
+        </section>
+        <p id="yt-status" role="status"></p>
+      </section>
     </form>
-    <p id="yt-status" role="status"></p>
   </section>
+
+  <!-- HTML to MP4 Converter -->
   <section id="converter-view" class="card" aria-label="Video converter">
     <section id="yt-auto-banner" aria-label="Automatic private uploads" hidden>
       <small id="yt-auto-render-state" role="status"></small>
-      <a href="#youtube">Manage automatic uploads</a>
+      <a href="#youtube" class="download secondary btn-sm" style="margin:0">Manage uploads</a>
     </section>
     <form id="converter">
       <fieldset id="settings" disabled>
@@ -347,43 +612,59 @@
           </div>
           <button type="button" id="restore-project" class="secondary" hidden>Open previous saved render</button>
           <div class="html-upload">
-            <label for="studio-html">Studio HTML</label>
             <div class="upload-actions">
-              <input id="studio-html" name="html" type="file" accept=".html,.htm" required>
+              <label class="dropzone" for="studio-html">HTML file (Canvas, Video, CSS, SVG, or full page)
+                <input id="studio-html" name="html" type="file" accept=".html,.htm" required>
+                <span class="dropzone-hint">Drop any standalone .html file here</span>
+              </label>
               <button type="button" id="paste-html" class="secondary">Paste HTML</button>
             </div>
             <small id="pasted-source" role="status" hidden></small>
           </div>
           <p id="detection" role="status" hidden></p>
           <div class="video-list" id="video-list" hidden>
-            <label>Video to export <span id="video-count" role="status"></span><select name="sourceVideo"></select></label>
+            <label>Source to export <span id="video-count" role="status"></span><select name="sourceVideo"></select></label>
           </div>
-          <label>Voice-over <small>Optional. Add narration to generate timed captions and an SRT.</small><input name="audio" type="file" accept="audio/*,.m4a,.mp3,.wav"></label>
+          <label class="dropzone">Voice-over audio (optional)
+            <input name="audio" type="file" accept="audio/*,.m4a,.mp3,.wav">
+            <span class="dropzone-hint">MP3, WAV, or M4A narration up to 10 minutes</span>
+          </label>
         </section>
         <section class="panel" aria-labelledby="output-title">
           <h2 id="output-title">Export settings</h2>
           <div class="settings">
-            <label>Speech model<select name="language">
-              <option value="english">English</option><option value="hindi">Hindi</option>
-            </select></label>
             <label>Resolution<select name="resolution">
-              <option value="480">480p</option><option value="720">720p HD</option>
+              <option value="480">480p</option>
+              <option value="720">720p HD</option>
               <option value="1080" selected>1080p Full HD</option>
             </select></label>
             <label>Frame rate<select name="fps">
-              <option value="30" selected>30 FPS</option><option value="60">60 FPS</option>
-            </select></label>
-            <label>Captions<select name="captions">
-              <option value="on" selected>On</option><option value="off">Off</option>
+              <option value="30" selected>30 FPS</option>
+              <option value="60">60 FPS</option>
             </select></label>
             <label>Aspect ratio<select name="aspectRatio">
               <option value="auto" id="auto-ratio" selected>Auto</option>
-              <option value="16:9">16:9 Landscape</option><option value="9:16">9:16 Portrait</option>
+              <option value="16:9">16:9 Landscape</option>
+              <option value="9:16">9:16 Portrait</option>
+            </select></label>
+            <label>Render speed<select name="speedPreset">
+              <option value="balanced" selected>Balanced</option>
+              <option value="fast">Fast (realtime encoder)</option>
+              <option value="quality">High quality</option>
+            </select></label>
+            <label>Captions<select name="captions">
+              <option value="on" selected>On</option>
+              <option value="off">Off</option>
+            </select></label>
+            <label>Speech model<select name="language">
+              <option value="english">English</option>
+              <option value="hindi">Hindi</option>
             </select></label>
           </div>
+          <label class="check-row"><input type="checkbox" name="autoSrt" checked> Auto-generate SRT subtitles when voice-over is attached <small>(uncheck for faster renders)</small></label>
           <label id="duration-setting" hidden>Duration in seconds
-            <small>This animation has no declared duration.</small>
-            <input name="durationSeconds" type="number" min="0.1" max="600" step="any" placeholder="Enter a duration">
+            <small>Adjust the render length for this HTML/DOM animation (0.1–600 s).</small>
+            <input name="durationSeconds" type="number" min="0.1" max="600" step="any" placeholder="e.g. 5">
           </label>
           <button type="submit" hidden>Render MP4</button>
         </section>
@@ -406,10 +687,12 @@
         <button type="button" id="resume">Resume render</button>
         <button type="button" class="secondary" id="restart">Start over</button>
       </div>
-      <a class="download" id="download" download="documentary.mp4" hidden>Download MP4</a>
-      <a class="download secondary" id="yt-from-render" href="#youtube" hidden>Send to YouTube</a>
-      <a class="download secondary" id="watch" href="#preview" hidden>Preview MP4</a>
-      <a class="download secondary" id="subtitle-download" download="documentary.srt" hidden>Download SRT</a>
+      <div class="download-grid">
+        <a class="download" id="download" download="documentary.mp4" hidden>Download MP4</a>
+        <a class="download secondary" id="yt-from-render" href="#youtube" hidden>Send to YouTube</a>
+        <a class="download secondary" id="watch" href="#preview" hidden>Preview MP4</a>
+        <a class="download secondary" id="subtitle-download" download="documentary.srt" hidden>Download SRT</a>
+      </div>
       <details id="subtitle-preview" hidden>
         <summary>Preview captions</summary>
         <small id="subtitle-timing"></small>
@@ -418,11 +701,16 @@
       <small id="subtitle-error" data-severity="error" role="status" hidden></small>
     </section>
   </section>
+
+  <!-- Audio to SRT -->
   <section id="audio-to-srt" class="panel" aria-labelledby="audio-srt-title" hidden>
     <h2 id="audio-srt-title">Audio to SRT File</h2>
     <form id="audio-srt-form">
       <fieldset>
-        <label>Audio file<input name="audio" type="file" accept="audio/*,.mp3,.wav,.m4a" required></label>
+        <label class="dropzone">Audio file
+          <input name="audio" type="file" accept="audio/*,.mp3,.wav,.m4a" required>
+          <span class="dropzone-hint">Drop MP3, WAV, or M4A (up to 10 minutes)</span>
+        </label>
         <label>Speech language<select name="language">
           <option value="english">English</option><option value="hindi">Hindi</option>
         </select></label>
@@ -447,6 +735,18 @@
     </section>
   </section>
 </main>
+
+<!-- In-page dialogs -->
+<dialog id="yt-confirm-dialog" aria-labelledby="yt-confirm-title">
+  <form method="dialog" style="gap:.85rem">
+    <h2 id="yt-confirm-title">Confirm YouTube upload</h2>
+    <div id="yt-confirm-body"></div>
+    <div class="dialog-actions">
+      <button type="button" class="secondary" id="yt-confirm-cancel">Cancel</button>
+      <button type="submit" id="yt-confirm-ok">Confirm</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="rename-dialog" aria-labelledby="rename-title">
   <form id="rename-form">
     <h2 id="rename-title">Save download</h2>
@@ -460,7 +760,7 @@
 <dialog id="new-project-dialog" aria-labelledby="new-project-title" aria-describedby="new-project-note">
   <form id="new-project-form">
     <h2 id="new-project-title">Start a new project?</h2>
-    <p id="new-project-note">This clears the current uploads, settings, and download links. You can still reopen your last saved render. Download any other exports you want to keep before continuing.</p>
+    <p id="new-project-note">This clears the current uploads, settings, and download links. You can still reopen your last saved render.</p>
     <label class="dialog-check"><input type="checkbox" id="skip-new-project-confirmation"> Don’t ask again</label>
     <div class="dialog-actions">
       <button type="button" class="secondary" id="new-project-cancel" autofocus>Cancel</button>
@@ -471,7 +771,7 @@
 <dialog id="paste-dialog" aria-labelledby="paste-title">
   <form id="paste-form">
     <h2 id="paste-title">Paste HTML</h2>
-    <label>HTML code<textarea id="html-code" required autofocus spellcheck="false"></textarea></label>
+    <label>HTML code<textarea id="html-code" required autofocus spellcheck="false" placeholder="<!doctype html>…"></textarea></label>
     <div class="dialog-actions">
       <button type="button" id="paste-cancel" class="secondary">Cancel</button>
       <button type="submit">Use HTML</button>
@@ -497,6 +797,80 @@
     preferredTheme = root.dataset.theme === 'dark' ? 'light' : 'dark';
     applyTheme(preferredTheme);
     try { localStorage.setItem('html-mp4-theme', preferredTheme); } catch {}
+  });
+
+  // Drag-and-drop wiring for all file upload zones
+  for (const zone of document.querySelectorAll('.dropzone')) {
+    const input = zone.querySelector('input[type="file"]');
+    if (!input) continue;
+    ['dragenter', 'dragover'].forEach((evt) => zone.addEventListener(evt, (e) => {
+      e.preventDefault(); zone.classList.add('is-dragover');
+    }));
+    ['dragleave', 'drop'].forEach((evt) => zone.addEventListener(evt, () => zone.classList.remove('is-dragover')));
+    zone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      if (!e.dataTransfer?.files?.length) return;
+      input.files = e.dataTransfer.files;
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }
+
+  // Interactive Connect AI Tools Hub (Codex, Claude Code, Claude Desktop, ChatGPT, Cursor)
+  const localPathInput = document.getElementById('mcp-local-path');
+  const endpointUrl = document.getElementById('endpoint').value;
+  function renderSnippets() {
+    const dir = (localPathInput.value.trim() || '/path/to/HTML-to-MP4').replace(/\/+$/, '');
+    const serverPath = dir + '/mcp/server.mjs';
+    const mediaPath = dir + '/media';
+    document.getElementById('codex-http').textContent =
+      'codex mcp add html-to-mp4-web --url ' + endpointUrl;
+    document.getElementById('codex-local').textContent =
+      'codex mcp add html-to-mp4 -- node "' + serverPath + '" "' + mediaPath + '"\n\n# Optional multi-channel upload key in ~/.codex/config.toml:\n# [mcp_servers.html-to-mp4]\n# env_vars = ["YOUTUBE_UPLOAD_KEY"]\n# tool_timeout_sec = 1800';
+    document.getElementById('claude-code-http').textContent =
+      'claude mcp add --transport http html-to-mp4-web ' + endpointUrl;
+    document.getElementById('claude-code-local').textContent =
+      'claude mcp add html-to-mp4 -- node "' + serverPath + '" "' + mediaPath + '"';
+    const mcpJson = JSON.stringify({
+      mcpServers: {
+        'html-to-mp4': {
+          command: 'node',
+          args: [serverPath, mediaPath],
+          env: { YOUTUBE_UPLOAD_KEY: '<optional-multi-channel-key>' }
+        },
+        'html-to-mp4-web': {
+          url: endpointUrl
+        }
+      }
+    }, null, 2);
+    document.getElementById('claude-desktop-json').textContent = mcpJson;
+    document.getElementById('generic-mcp-json').textContent = mcpJson;
+    document.getElementById('chatgpt-url').textContent = endpointUrl;
+  }
+  renderSnippets();
+  localPathInput.addEventListener('input', renderSnippets);
+
+  for (const tab of document.querySelectorAll('.tab-btn')) {
+    tab.addEventListener('click', () => {
+      const target = tab.dataset.tab;
+      for (const b of document.querySelectorAll('.tab-btn')) b.setAttribute('aria-selected', String(b === tab));
+      for (const p of document.querySelectorAll('.connect-panel')) p.hidden = p.dataset.panel !== target;
+    });
+  }
+  for (const btn of document.querySelectorAll('.copy-btn')) {
+    btn.addEventListener('click', async () => {
+      const text = document.getElementById(btn.dataset.copy).textContent;
+      const orig = btn.textContent;
+      try { await navigator.clipboard.writeText(text); btn.textContent = 'Copied ✓'; }
+      catch { btn.textContent = 'Copy manually'; }
+      setTimeout(() => { btn.textContent = orig; }, 1600);
+    });
+  }
+  document.getElementById('copy-mcp-json').addEventListener('click', () => {
+    const json = document.getElementById('generic-mcp-json').textContent;
+    const url = URL.createObjectURL(new Blob([json + '\n'], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = 'mcp.json'; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
 </script>
 </html>

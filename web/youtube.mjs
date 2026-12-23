@@ -1,829 +1,1365 @@
-import {serverRequest,uploadPrivate,uploadThumbnail as uploadSavedThumbnail} from './private-upload.mjs';
-import {getChannel,parseMetadata,uploadThumbnail,uploadVideo,videoMetadata} from './youtube-data.mjs';
+import { serverRequest, uploadPrivate, uploadThumbnail as uploadSavedThumbnail } from './private-upload.mjs';
+import { getChannel, parseMetadata, uploadThumbnail, uploadVideo, videoMetadata } from './youtube-data.mjs';
 
 const $ = id => document.getElementById(id);
-const value = name => $('yt-'+name).value;
-const fields=['title','description','hashtags','tags','relatedVideo','episodeId','mode','publishAt','audience','categoryId','defaultLanguage','defaultAudioLanguage','containsSyntheticMedia','license','embeddable','publicStatsViewable'];
-const draftKey='peeksembly-youtube-draft';
-const automaticKey='youtube-automatic-private-uploads';
-const receiptsKey='peeksembly-youtube-receipts';
-// Channel metadata is non-secret and lets the UI distinguish a lost browser
-// cookie from an explicit disconnect. Mutations still require server auth.
-const savedChannelKey='peeksembly-saved-channel';
-// OAuth web client IDs are public. Only use the shared client on its authorized origin.
+const value = name => $('yt-' + name).value;
+const fields = ['title', 'description', 'hashtags', 'tags', 'relatedVideo', 'episodeId', 'mode', 'publishAt', 'audience', 'categoryId', 'defaultLanguage', 'defaultAudioLanguage', 'containsSyntheticMedia', 'license', 'embeddable', 'publicStatsViewable'];
+const draftKey = 'peeksembly-youtube-draft';
+const automaticKey = 'youtube-automatic-private-uploads';
+const receiptsKey = 'peeksembly-youtube-receipts';
+const savedChannelKey = 'peeksembly-saved-channel';
 const hostedClient = location.origin === 'https://html-to-mp4-pi.vercel.app'
   ? '106490166356-j2n7cuagea0hh431elgnn15tmde8qo1t.apps.googleusercontent.com'
   : '';
-const clientKey='peeksembly-google-client';
-const scope='https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/youtube';
-let credentials,selected,armed,busy=false,oauthRequest=0;
-const accounts=new Map();
-let googleScript, expiryTimer, connectionRestore;
-const autoQueue=[];
-const seenRenders=new Set();
-const download=$('download');
-const say=text=>{$('yt-status').textContent=text};
-async function sha256Blob(blob){
-  const bytes=await blob.arrayBuffer();
-  const digest=await crypto.subtle.digest('SHA-256',bytes);
-  return [...new Uint8Array(digest)].map(byte=>byte.toString(16).padStart(2,'0')).join('');
-}
-function episodeIdValid(id){return /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(id)}
-function readReceipts(){
-  try{const data=JSON.parse(localStorage.getItem(receiptsKey)||'[]');return Array.isArray(data)?data.slice(-500):[]}catch{return []}
-}
-function writeReceipt(receipt){
-  try{
-    const records=readReceipts().filter(item=>item.episodeId!==receipt.episodeId&&item.contentHash!==receipt.contentHash);
-    records.push(receipt);
-    localStorage.setItem(receiptsKey,JSON.stringify(records.slice(-500)));
-  }catch{}
-}
-function duplicateLocal(channelId,episodeId,contentHash,title){
-  const normalized=String(title||'').trim().toLocaleLowerCase().replace(/\s+/g,' ');
-  return readReceipts().find(item=>item.channelId===channelId &&
-    (item.episodeId===episodeId||item.contentHash===contentHash||
-      String(item.title||'').trim().toLocaleLowerCase().replace(/\s+/g,' ')===normalized));
-}
-function receiptFor(result,metadata,account,episodeId,contentHash,size){
-  return result.receipt||{receiptVersion:1,episodeId,contentHash,size,channelId:account.channel.id,
-    channelTitle:account.channel.title,title:metadata.snippet.title,description:metadata.snippet.description,
-    tags:metadata.snippet.tags,visibility:result.status?.privacyStatus||metadata.status.privacyStatus,
-    audience:metadata.status.selfDeclaredMadeForKids?'kids':'general',uploadedAt:new Date().toISOString(),
-    videoId:result.id,studioUrl:'https://studio.youtube.com/video/'+encodeURIComponent(result.id)+'/edit'};
-}
-function offerReceipt(receipt){
-  writeReceipt(receipt);
-  const link=$('youtube-receipt');
-  try{
-    if(link.dataset.url)URL.revokeObjectURL(link.dataset.url);
-    const url=URL.createObjectURL(new Blob([JSON.stringify(receipt,null,2)+'\n'],{type:'application/json'}));
-    link.dataset.url=url;link.href=url;link.hidden=false;
-  }catch{}
-}
-const config=()=>{
-  try{return JSON.parse(localStorage.getItem(draftKey))||{}}catch{return {}}
-};
-const values=()=>Object.fromEntries(fields.map(name=>[name,value(name)]));
-function save(){
-  try{localStorage.setItem(draftKey,JSON.stringify(values()))}catch{}
-}
-function automaticPermission(){
-  if(!hostedClient)return null;
-  try{return JSON.parse(localStorage.getItem(automaticKey))}catch{return null}
-}
-function cachedSavedChannel(){
-  try{
-    const channel=JSON.parse(localStorage.getItem(savedChannelKey)||'null');
-    return channel&&typeof channel.id==='string'?channel:null;
-  }catch{return null}
-}
-async function restoreCachedSavedChannel(){
-  const cached=cachedSavedChannel();
-  if(!cached)return null;
-  try{
-    const result=await serverRequest({action:'status_saved',channelId:cached.id});
-    return result.saved&&result.channel?result.channel:null;
-  }catch{return null}
-}
-function updateAutomaticPanel(){
-  const permission=automaticPermission();
-  const isTarget=credentials?.saved&&!credentials?.sessionMissing&&credentials.channel.id===permission?.channelId;
-  const active=Boolean(isTarget&&value('mode')==='private');
-  $('yt-auto-panel').hidden=!credentials?.saved&&!permission;
-  $('yt-auto-banner').hidden=!permission;
-  $('yt-auto-enable').hidden=Boolean(permission);
-  $('yt-auto-enable').disabled=busy||!credentials?.saved||Boolean(credentials?.sessionMissing);
-  $('yt-auto-off').hidden=!permission;
-  let message='Approve once to automatically upload future renders in this browser.';
-  if(permission){
-    if(!isTarget)message='Automatic uploads paused. Select or reconnect '+permission.channelTitle+'.';
-    else if(!active)message='Automatic uploads paused. Select Private upload to resume.';
-    else message='Automatic uploads on for '+permission.channelTitle+
-      '. Finished renders use the current YouTube details.'+
-      (autoQueue.length?' Waiting to upload: '+autoQueue.length+'.':'');
-  }
-  $('yt-auto-state').textContent=message;
-  $('yt-auto-render-state').textContent=message;
-  $('yt-arm').hidden=active;
-}
-function modeChanged(){
-  $('yt-schedule-field').hidden=value('mode')!=='scheduled';
-  $('yt-publishAt').required=value('mode')==='scheduled';
-  for(const id of ['yt-forget','yt-connect','yt-save-channel','yt-disconnect'])$(id).disabled=busy;
-  $('yt-submit').textContent={draft:'Save draft',private:'Upload as private',scheduled:'Schedule on YouTube',unlisted:'Upload as unlisted',public:'Publish now'}[value('mode')];
-  const sessionMissing=Boolean(credentials?.sessionMissing);
-  $('yt-submit').disabled=busy||sessionMissing;
-  $('yt-arm').disabled=busy||value('mode')==='draft'||sessionMissing;
-  updateAutomaticPanel();
-}
-for(const name of fields){
-  const node=$('yt-'+name);
-  const previous=config()[name];
-  if(typeof previous==='string')node.value=previous;
-  const changed=()=>{save();modeChanged();settingsChanged()};
-  node.addEventListener('input',changed);
-  node.addEventListener('change',changed);
-}
-if(!['private','draft','scheduled','unlisted','public'].includes(value('mode')))$('yt-mode').value='private';
-if(!['general','kids'].includes(value('audience')))$('yt-audience').value='general';
-modeChanged();
-try{$('yt-client').value=localStorage.getItem(clientKey)||''}catch{}
-$('yt-setup').hidden=Boolean(hostedClient);
-$('yt-setup').open=!value('client');
+const clientKey = 'peeksembly-google-client';
+const scope = 'https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/youtube';
 
-function loadGoogle(){
-  if(window.google?.accounts?.oauth2)return Promise.resolve();
-  if(!googleScript)googleScript=new Promise((resolve,reject)=>{
-    const script=document.createElement('script');
-    script.src='https://accounts.google.com/gsi/client';
-    script.onload=resolve;
-    script.onerror=()=>{googleScript=null;script.remove();reject(Error('Could not load Google sign-in. Try again.'))};
+let credentials = null;
+let selected = null;
+let armed = null;
+let busy = false;
+let oauthRequest = 0;
+let savedAccount = null;
+let pendingGoogle = null;
+let recoveryReceipt = null;
+let thumbnail = null;
+let thumbnailUrl = null;
+let playlistsEnabled = false;
+let googleScript = null;
+let expiryTimer = null;
+let connectionRestore = null;
+
+const accounts = new Map();
+const selectedChannelIds = new Set();
+const autoQueue = [];
+const seenRenders = new Set();
+const latestReceipts = [];
+const download = $('download');
+const say = text => { $('yt-status').textContent = text; };
+
+async function sha256Blob(blob) {
+  const bytes = await blob.arrayBuffer();
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function episodeIdValid(id) {
+  return /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(id);
+}
+
+function readReceipts() {
+  try {
+    const data = JSON.parse(localStorage.getItem(receiptsKey) || '[]');
+    return Array.isArray(data) ? data.slice(-500) : [];
+  } catch { return []; }
+}
+
+function writeReceipt(receipt) {
+  try {
+    const records = readReceipts().filter(item =>
+      !(item.channelId === receipt.channelId && (item.episodeId === receipt.episodeId || item.contentHash === receipt.contentHash)));
+    records.push(receipt);
+    localStorage.setItem(receiptsKey, JSON.stringify(records.slice(-500)));
+  } catch {}
+}
+
+function duplicateLocal(channelId, episodeId, contentHash, title) {
+  const normalized = String(title || '').trim().toLocaleLowerCase().replace(/\s+/g, ' ');
+  return readReceipts().find(item => item.channelId === channelId &&
+    (item.episodeId === episodeId || item.contentHash === contentHash ||
+      String(item.title || '').trim().toLocaleLowerCase().replace(/\s+/g, ' ') === normalized));
+}
+
+function receiptFor(result, metadata, account, episodeId, contentHash, size) {
+  return result.receipt || {
+    receiptVersion: 1, episodeId, contentHash, size,
+    channelId: account.channel.id, channelTitle: account.channel.title,
+    title: metadata.snippet.title, description: metadata.snippet.description,
+    tags: metadata.snippet.tags, visibility: result.status?.privacyStatus || metadata.status.privacyStatus,
+    audience: metadata.status.selfDeclaredMadeForKids ? 'kids' : 'general',
+    uploadedAt: new Date().toISOString(), videoId: result.id,
+    studioUrl: 'https://studio.youtube.com/video/' + encodeURIComponent(result.id) + '/edit'
+  };
+}
+
+function offerReceipt(receipt) {
+  writeReceipt(receipt);
+  const link = $('youtube-receipt');
+  try {
+    if (link.dataset.url) URL.revokeObjectURL(link.dataset.url);
+    const url = URL.createObjectURL(new Blob([JSON.stringify(receipt, null, 2) + '\n'], { type: 'application/json' }));
+    link.dataset.url = url;
+    link.href = url;
+    link.download = 'YouTube-Receipt-' + receipt.channelId + '.json';
+    link.hidden = false;
+  } catch {}
+}
+
+function confirmAction({ title, body, okLabel = 'Confirm' }) {
+  const dialog = $('yt-confirm-dialog');
+  if (!dialog?.showModal) return Promise.resolve(window.confirm(title + '\n\n' + body));
+  $('yt-confirm-title').textContent = title;
+  $('yt-confirm-body').textContent = body;
+  const okBtn = $('yt-confirm-ok');
+  okBtn.textContent = okLabel;
+  okBtn.value = 'ok';
+  return new Promise(resolve => {
+    let settled = false;
+    const cancel = $('yt-confirm-cancel');
+    const finish = ok => {
+      if (settled) return;
+      settled = true;
+      cancel.removeEventListener('click', onCancel);
+      okBtn.removeEventListener('click', onOk);
+      dialog.removeEventListener('close', onClose);
+      if (dialog.open) dialog.close(ok ? 'ok' : 'cancel');
+      resolve(ok);
+    };
+    const onCancel = () => finish(false);
+    const onOk = () => finish(true);
+    const onClose = () => finish(dialog.returnValue === 'ok');
+    cancel.addEventListener('click', onCancel);
+    okBtn.addEventListener('click', onOk);
+    dialog.addEventListener('close', onClose);
+    dialog.returnValue = '';
+    dialog.showModal();
+  });
+}
+
+function updateCharCounters() {
+  const titleLen = value('title').length;
+  const descBytes = new TextEncoder().encode(value('description')).length;
+  const tagsList = value('tags').split(',').map(t => t.trim()).filter(Boolean);
+  const tagLen = tagsList.map(t => /\s/.test(t) ? '"' + t + '"' : t).join(',').length;
+  const hashList = value('hashtags').split(/[\s,]+/).filter(Boolean);
+  const setCount = (id, text, over) => {
+    const el = $(id);
+    if (!el) return;
+    el.textContent = text;
+    el.classList.toggle('over', over);
+  };
+  setCount('yt-title-count', titleLen + ' / 100', titleLen > 100);
+  setCount('yt-desc-count', descBytes + ' / 5000 bytes', descBytes > 5000);
+  setCount('yt-tag-count', tagLen + ' / 500', tagLen > 500);
+  setCount('yt-hashtag-count', hashList.length + ' / 60', hashList.length > 60);
+}
+
+const config = () => {
+  try { return JSON.parse(localStorage.getItem(draftKey)) || {}; } catch { return {}; }
+};
+const values = () => Object.fromEntries(fields.map(name => [name, value(name)]));
+function save() {
+  try { localStorage.setItem(draftKey, JSON.stringify(values())); } catch {}
+}
+
+function automaticPermission() {
+  if (!hostedClient) return null;
+  try {
+    const raw = JSON.parse(localStorage.getItem(automaticKey));
+    if (!raw) return null;
+    if (Array.isArray(raw.channels) && raw.channels.length) return raw;
+    if (raw.channelId) return { ...raw, channels: [{ id: raw.channelId, title: raw.channelTitle || raw.channelId }] };
+    return null;
+  } catch { return null; }
+}
+
+function cachedSavedChannel() {
+  try {
+    const channel = JSON.parse(localStorage.getItem(savedChannelKey) || 'null');
+    return channel && typeof channel.id === 'string' ? channel : null;
+  } catch { return null; }
+}
+
+async function restoreCachedSavedChannel() {
+  const cached = cachedSavedChannel();
+  if (!cached) return null;
+  try {
+    const result = await serverRequest({ action: 'status_saved', channelId: cached.id });
+    return result.saved && result.channel ? result.channel : null;
+  } catch { return null; }
+}
+
+function activeAccounts() {
+  const list = [];
+  for (const id of selectedChannelIds) {
+    const acc = accounts.get(id);
+    if (acc && !acc.sessionMissing && Date.now() < acc.expires) list.push(acc);
+  }
+  return list;
+}
+
+function requireActiveAccounts() {
+  const targets = activeAccounts();
+  if (!targets.length) {
+    if (credentials && !credentials.sessionMissing && Date.now() < credentials.expires) return [credentials];
+    throw Error('Select at least one connected YouTube channel first.');
+  }
+  return targets;
+}
+
+function updateSetupSteps() {
+  const hasConnected = Array.from(accounts.values()).some(a => !a.sessionMissing && Date.now() < a.expires);
+  const targets = activeAccounts();
+  $('yt-step-connect')?.classList.toggle('done', hasConnected);
+  $('yt-step-select')?.classList.toggle('done', targets.length > 0);
+  $('yt-step-ready')?.classList.toggle('done', targets.length > 0 && Boolean(selected) && Boolean(value('title').trim()));
+  const countBadge = $('yt-selected-count');
+  if (countBadge) {
+    countBadge.textContent = targets.length + (targets.length === 1 ? ' channel selected' : ' channels selected');
+    countBadge.classList.toggle('ok', targets.length > 0);
+  }
+  const summary = $('yt-target-summary');
+  if (summary) {
+    summary.textContent = targets.length
+      ? 'Ready to upload simultaneously to: ' + targets.map(t => t.channel.title).join(', ')
+      : 'Select one or more connected channels above.';
+  }
+}
+
+function updateAutomaticPanel() {
+  const permission = automaticPermission();
+  const savedLive = Array.from(accounts.values()).filter(a => a.saved && !a.sessionMissing);
+  const permIds = new Set((permission?.channels || []).map(c => c.id));
+  const enabledLive = savedLive.filter(a => permIds.has(a.channel.id));
+  const active = Boolean(permission && enabledLive.length && value('mode') === 'private');
+  $('yt-auto-panel').hidden = !savedLive.length && !permission;
+  $('yt-auto-banner').hidden = !permission;
+  $('yt-auto-enable').hidden = Boolean(permission);
+  $('yt-auto-enable').disabled = busy || !savedLive.length;
+  $('yt-auto-off').hidden = !permission;
+  let message = 'Approve once to automatically upload future renders to selected saved channels simultaneously.';
+  if (permission) {
+    if (!enabledLive.length) message = 'Automatic uploads paused. Reconnect ' + (permission.channels || []).map(c => c.title).join(', ') + '.';
+    else if (!active) message = 'Automatic uploads paused. Select Private upload to resume.';
+    else message = 'Automatic uploads ON for ' + enabledLive.map(a => a.channel.title).join(', ') +
+      (autoQueue.length ? ' · Queued: ' + autoQueue.length : '');
+  }
+  $('yt-auto-state').textContent = message;
+  $('yt-auto-render-state').textContent = message;
+  $('yt-arm').hidden = active;
+}
+
+function modeChanged() {
+  const mode = value('mode');
+  const count = activeAccounts().length;
+  const suffix = count > 1 ? ' (' + count + ' channels)' : '';
+  $('yt-schedule-field').hidden = mode !== 'scheduled';
+  $('yt-publishAt').required = mode === 'scheduled';
+  for (const id of ['yt-forget', 'yt-connect', 'yt-save-channel', 'yt-disconnect', 'yt-multi-key']) {
+    if ($(id)) $(id).disabled = busy;
+  }
+  $('yt-submit').textContent = ({
+    draft: 'Save local draft',
+    private: 'Upload as private',
+    scheduled: 'Schedule on YouTube',
+    unlisted: 'Upload as unlisted',
+    public: 'Publish now'
+  })[mode] + (mode === 'draft' ? '' : suffix);
+  const hasReady = count > 0 || Boolean(credentials && !credentials.sessionMissing);
+  $('yt-submit').disabled = busy || (mode !== 'draft' && !hasReady);
+  $('yt-arm').disabled = busy || mode === 'draft' || !hasReady;
+  updateSetupSteps();
+  updateAutomaticPanel();
+  updateCharCounters();
+}
+
+for (const name of fields) {
+  const node = $('yt-' + name);
+  const previous = config()[name];
+  if (typeof previous === 'string') node.value = previous;
+  const changed = () => { save(); modeChanged(); settingsChanged(); };
+  node.addEventListener('input', changed);
+  node.addEventListener('change', changed);
+}
+if (!['private', 'draft', 'scheduled', 'unlisted', 'public'].includes(value('mode'))) $('yt-mode').value = 'private';
+if (!['general', 'kids'].includes(value('audience'))) $('yt-audience').value = 'general';
+modeChanged();
+try { $('yt-client').value = localStorage.getItem(clientKey) || ''; } catch {}
+$('yt-setup').hidden = Boolean(hostedClient);
+$('yt-setup').open = !hostedClient && !value('client');
+
+function loadGoogle() {
+  if (window.google?.accounts?.oauth2) return Promise.resolve();
+  if (!googleScript) googleScript = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.onload = resolve;
+    script.onerror = () => { googleScript = null; script.remove(); reject(Error('Could not load Google sign-in. Try again.')); };
     document.head.append(script);
   });
   return googleScript;
 }
 
-function showChannelList(){
+function showChannelList() {
   clearTimeout(expiryTimer);
-  for(const [id,account] of accounts){
-    if(account.expires<=Date.now())accounts.delete(id);
-  }
-  if(credentials&&!accounts.has(credentials.channel.id)){
-    credentials=null;armed=null;updateArmed();
-  }
-  const list=$('yt-channel-list');
-  list.replaceChildren();
-  $('yt-channels').hidden=accounts.size===0;
-  $('yt-connect').textContent=accounts.size?'Connect another channel':hostedClient?'Connect YouTube':'Connect YouTube';
-  $('yt-disconnect').hidden=!Array.from(accounts.values()).some(a=>!a.saved);
-  $('yt-disconnect').textContent=savedAccount?'Disconnect temporary channels':accounts.size>1?'Disconnect temporary channels':'Disconnect';
-  for(const [id,account] of accounts){
-    const card=document.createElement('button');
-    card.type='button';
-    card.className='yt-channel';
-    const isActive=credentials?.channel.id===id;
-    card.setAttribute('aria-pressed',String(isActive));
-    const avatar=document.createElement('span');
-    avatar.className='yt-avatar';
-    avatar.setAttribute('aria-hidden','true');
-    const initial=Array.from(account.channel.title.trim())[0]?.toUpperCase()||'Y';
-    avatar.textContent=initial;
-    if(account.channel.logo?.startsWith('https://')){
-      const image=new Image(44,44);
-      image.alt=''; image.referrerPolicy='no-referrer';
-      image.onload=()=>avatar.replaceChildren(image); image.src=account.channel.logo;
+  for (const [id, account] of accounts) {
+    if (account.expires <= Date.now()) {
+      accounts.delete(id);
+      selectedChannelIds.delete(id);
     }
-    const name=document.createElement('span'); name.className='yt-channel-name';
-    name.textContent=account.channel.title+(account.saved?' · Saved':'');
-    const action=document.createElement('span'); action.className='yt-channel-action';
-    action.textContent=isActive?'Upload target':'Select';
-    card.append(avatar,name,action); card.disabled=busy;
-    card.onclick=async()=>{
-      if(busy||isActive)return;
-      if(account.expires<=Date.now()){showAccount();say('Reconnect this channel to renew access.');return}
-      if(account.saved&&account.sessionMissing){
-        card.disabled=true;
-        try{
-          await serverRequest({action:'select_saved_channel',channelId:id});
-          account.sessionMissing=false; savedAccount=account; credentials=account;
-          armed=null; updateArmed(); showAccount();
-          say('Upload target set to '+account.channel.title+'.');
-        }catch(error){say('Could not select '+account.channel.title+'. '+error.message)}
-        finally{card.disabled=false}
+  }
+  if (credentials && !accounts.has(credentials.channel.id)) {
+    credentials = null;
+    armed = null;
+    updateArmed();
+  }
+  // Ensure at least one usable channel is selected if any exist and user hasn't cleared
+  const list = $('yt-channel-list');
+  list.replaceChildren();
+  $('yt-channels').hidden = accounts.size === 0;
+  const savedLive = Array.from(accounts.values()).filter(a => a.saved && !a.sessionMissing);
+  const tempCount = Array.from(accounts.values()).filter(a => !a.saved).length;
+  $('yt-disconnect').hidden = tempCount === 0;
+  $('yt-disconnect').textContent = tempCount > 1 ? 'Disconnect temporary channels' : 'Disconnect temporary';
+  if ($('yt-multi-key')) $('yt-multi-key').hidden = savedLive.length === 0;
+  if ($('yt-key')) $('yt-key').hidden = savedLive.length === 0;
+  if ($('yt-forget')) $('yt-forget').hidden = !savedAccount;
+  if ($('yt-key-note')) $('yt-key-note').hidden = savedLive.length === 0;
+
+  for (const [id, account] of accounts) {
+    const isSelected = selectedChannelIds.has(id);
+    const card = document.createElement('div');
+    card.className = 'yt-channel';
+    card.setAttribute('role', 'button');
+    card.tabIndex = 0;
+    card.setAttribute('aria-pressed', String(isSelected));
+
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.className = 'yt-channel-check';
+    checkbox.checked = isSelected;
+    checkbox.tabIndex = -1;
+    checkbox.setAttribute('aria-hidden', 'true');
+
+    const avatar = document.createElement('span');
+    avatar.className = 'yt-avatar';
+    avatar.setAttribute('aria-hidden', 'true');
+    avatar.textContent = Array.from(account.channel.title.trim())[0]?.toUpperCase() || 'Y';
+    if (account.channel.logo?.startsWith('https://')) {
+      const image = new Image(38, 38);
+      image.alt = '';
+      image.referrerPolicy = 'no-referrer';
+      image.onload = () => avatar.replaceChildren(image);
+      image.src = account.channel.logo;
+    }
+
+    const meta = document.createElement('span');
+    meta.className = 'yt-channel-meta';
+    const name = document.createElement('span');
+    name.className = 'yt-channel-name';
+    name.textContent = account.channel.title;
+    const sub = document.createElement('span');
+    sub.className = 'yt-channel-sub';
+    sub.textContent = account.sessionMissing
+      ? 'Saved on server · click to activate'
+      : account.saved ? 'Persistent · ready' : 'Temporary (this tab)';
+    meta.append(name, sub);
+
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'yt-channel-disconnect';
+    removeBtn.textContent = '×';
+    removeBtn.title = 'Remove ' + account.channel.title;
+    removeBtn.setAttribute('aria-label', 'Disconnect ' + account.channel.title);
+    removeBtn.onclick = async e => {
+      e.stopPropagation();
+      if (busy) return;
+      if (account.saved) {
+        const ok = await confirmAction({
+          title: 'Disconnect saved channel?',
+          body: 'Revoke access for ' + account.channel.title + ' and invalidate its automation keys? Other connected channels remain active.',
+          okLabel: 'Disconnect'
+        });
+        if (!ok) return;
+        try {
+          await serverRequest({ action: 'disconnect', channelId: id });
+          accounts.delete(id);
+          selectedChannelIds.delete(id);
+          if (savedAccount?.channel.id === id) {
+            savedAccount = Array.from(accounts.values()).find(a => a.saved && !a.sessionMissing) || null;
+          }
+          if (credentials?.channel.id === id) credentials = savedAccount || Array.from(accounts.values())[0] || null;
+          showAccount();
+          say('Disconnected ' + account.channel.title + '.');
+        } catch (err) { say(err.message); }
+      } else {
+        if (account.token && window.google?.accounts?.oauth2) google.accounts.oauth2.revoke(account.token, () => {});
+        accounts.delete(id);
+        selectedChannelIds.delete(id);
+        if (credentials?.channel.id === id) credentials = savedAccount || Array.from(accounts.values())[0] || null;
+        showAccount();
+        say('Removed temporary channel ' + account.channel.title + '.');
+      }
+    };
+
+    const toggle = async () => {
+      if (busy) return;
+      if (account.expires <= Date.now()) { showAccount(); say('Reconnect this channel to renew access.'); return; }
+      if (account.saved && account.sessionMissing) {
+        card.style.opacity = '.6';
+        try {
+          await serverRequest({ action: 'select_saved_channel', channelId: id });
+          account.sessionMissing = false;
+          savedAccount = account;
+          credentials = account;
+          selectedChannelIds.add(id);
+          showAccount();
+          say('Activated ' + account.channel.title + '.');
+        } catch (error) {
+          say('Could not activate ' + account.channel.title + '. ' + error.message);
+        } finally { card.style.opacity = ''; }
         return;
       }
-      credentials=account; armed=null; updateArmed(); showAccount();
-      say('Upload target set to '+account.channel.title+'.');
+      if (selectedChannelIds.has(id)) {
+        selectedChannelIds.delete(id);
+        if (credentials?.channel.id === id) credentials = activeAccounts()[0] || null;
+      } else {
+        selectedChannelIds.add(id);
+        credentials = account;
+      }
+      armed = null;
+      updateArmed();
+      showAccount();
     };
+
+    card.onclick = toggle;
+    card.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void toggle(); } };
+    card.append(checkbox, avatar, meta, removeBtn);
     list.append(card);
   }
-  if(accounts.size){
-    const nextExpiry=Math.min(...Array.from(accounts.values(),account=>account.expires));
-    if(Number.isFinite(nextExpiry))expiryTimer=setTimeout(showAccount,Math.max(1,nextExpiry-Date.now()));
+  if (accounts.size) {
+    const nextExpiry = Math.min(...Array.from(accounts.values(), a => a.expires));
+    if (Number.isFinite(nextExpiry)) expiryTimer = setTimeout(showAccount, Math.max(1, nextExpiry - Date.now()));
   }
 }
-function showAccount(){
+
+$('yt-select-all').onclick = async () => {
+  for (const [id, account] of accounts) {
+    if (account.expires <= Date.now()) continue;
+    if (account.saved && account.sessionMissing) {
+      try {
+        await serverRequest({ action: 'select_saved_channel', channelId: id });
+        account.sessionMissing = false;
+      } catch { continue; }
+    }
+    selectedChannelIds.add(id);
+  }
+  credentials = activeAccounts()[0] || credentials;
+  showAccount();
+  say('Selected all connected channels.');
+};
+
+$('yt-clear-channels').onclick = () => {
+  selectedChannelIds.clear();
+  armed = null;
+  updateArmed();
+  showAccount();
+};
+
+function showAccount() {
   showChannelList();
   modeChanged();
-  $('yt-account').textContent=credentials
-    ? (credentials.sessionMissing
-      ? 'Saved on server: '+credentials.channel.title+' · browser session expired — renew access for browser uploads'
-      : 'Connected to '+credentials.channel.title+(hostedClient?(credentials.saved?' · Saved':' · This tab only'):''))
-    : (accounts.size?'Select a channel to receive uploads.':'YouTube is disconnected.');
-}
-function active(){
-  if(!credentials||Date.now()>=credentials.expires){
-    credentials=null;showAccount();
-    throw Error('Connect YouTube again to get a current access token.');
-  }
-  return credentials;
+  const targets = activeAccounts();
+  $('yt-account').textContent = targets.length
+    ? 'Selected (' + targets.length + '): ' + targets.map(a => a.channel.title + (a.saved ? ' [Saved]' : ' [Temp]')).join(', ')
+    : (accounts.size ? 'Click one or more channel cards below to select upload targets.' : 'No YouTube channels connected yet.');
 }
 
-$('yt-connect').onclick=async()=>{
-  const client=hostedClient||value('client').trim();
-  if(!/^[a-z0-9-]+\.apps\.googleusercontent\.com$/i.test(client)){
-    $('yt-setup').open=true;say('Enter a Google OAuth Web application client ID.');return;
+$('yt-connect').onclick = async () => {
+  const client = hostedClient || value('client').trim();
+  if (!/^[a-z0-9-]+\.apps\.googleusercontent\.com$/i.test(client)) {
+    $('yt-setup').open = true;
+    say('Enter a Google OAuth Web application client ID.');
+    return;
   }
-  if(!hostedClient){try{localStorage.setItem(clientKey,client)}catch{}}
-  const attempt=++oauthRequest;
-  armed=null;updateArmed();
-  try{
-    if(!window.google?.accounts?.oauth2){
+  if (!hostedClient) { try { localStorage.setItem(clientKey, client); } catch {} }
+  const attempt = ++oauthRequest;
+  armed = null;
+  updateArmed();
+  try {
+    if (!window.google?.accounts?.oauth2) {
       await loadGoogle();
-      say('Google sign-in is ready. Select Connect YouTube to continue.');
+      say('Google sign-in loaded. Click "Add temporary channel" again to continue.');
       return;
     }
-    if(attempt!==oauthRequest)return;
-    const oauth=google.accounts.oauth2.initTokenClient({
-      client_id:client,scope,
-      error_callback:()=>{if(attempt===oauthRequest)say('Google sign-in did not complete.')},
-      callback:async response=>{
-        if(attempt!==oauthRequest)return;
-        if(response.error){say(response.error_description||response.error);return}
-        try{
-          if(!google.accounts.oauth2.hasGrantedAllScopes(response,...scope.split(' ')))
+    if (attempt !== oauthRequest) return;
+    const oauth = google.accounts.oauth2.initTokenClient({
+      client_id: client, scope,
+      error_callback: () => { if (attempt === oauthRequest) say('Google sign-in did not complete.'); },
+      callback: async response => {
+        if (attempt !== oauthRequest) return;
+        if (response.error) { say(response.error_description || response.error); return; }
+        try {
+          if (!google.accounts.oauth2.hasGrantedAllScopes(response, ...scope.split(' ')))
             throw Error('Grant channel, upload and playlist permissions to continue.');
-          const channel=await getChannel(response.access_token);
-          if(attempt!==oauthRequest)return;
-          if(savedAccount?.channel.id===channel.id)throw Error('This channel is already saved for private uploads.');
-          credentials={token:response.access_token,expires:Date.now()+Number(response.expires_in)*1000-15000,channel};
-          accounts.set(channel.id,credentials);
-          showAccount();say('Review your video details before uploading.');
-        }catch(error){if(attempt===oauthRequest)say(error.message)}
+          const channel = await getChannel(response.access_token);
+          if (attempt !== oauthRequest) return;
+          if (accounts.get(channel.id)?.saved && !accounts.get(channel.id)?.sessionMissing) {
+            say(channel.title + ' is already connected persistently.');
+            return;
+          }
+          const acc = { token: response.access_token, expires: Date.now() + Number(response.expires_in) * 1000 - 15000, channel };
+          accounts.set(channel.id, acc);
+          selectedChannelIds.add(channel.id);
+          credentials = acc;
+          showAccount();
+          say('Connected ' + channel.title + '. You can connect more channels or upload now.');
+        } catch (error) { if (attempt === oauthRequest) say(error.message); }
       }
     });
-    oauth.requestAccessToken({prompt:'select_account'});
-  }catch(error){say(error.message)}
+    oauth.requestAccessToken({ prompt: 'select_account' });
+  } catch (error) { say(error.message); }
 };
-$('yt-disconnect').onclick=()=>{
-  oauthRequest+=1;
-  const tokens=Array.from(accounts.values(),account=>account.token).filter(Boolean);
-  accounts.clear();
-  credentials=savedAccount;armed=null;
-  if(savedAccount)accounts.set(savedAccount.channel.id,savedAccount);
-  showAccount();updateArmed();
-  for(const token of tokens)google.accounts.oauth2.revoke(token,()=>{});
-  say(savedAccount?'Temporary channels disconnected.':'Disconnected.');
+
+$('yt-disconnect').onclick = () => {
+  oauthRequest += 1;
+  for (const [id, acc] of [...accounts.entries()]) {
+    if (acc.saved) continue;
+    if (acc.token && window.google?.accounts?.oauth2) google.accounts.oauth2.revoke(acc.token, () => {});
+    accounts.delete(id);
+    selectedChannelIds.delete(id);
+  }
+  credentials = activeAccounts()[0] || savedAccount || null;
+  armed = null;
+  showAccount();
+  updateArmed();
+  say('Temporary channels disconnected.');
 };
-function select(file,name){
-  if(!file||!file.size)throw Error('Choose a non-empty MP4.');
-  selected={blob:file,name};
-  $('yt-selected').textContent=name+' · '+(file.size/1048576).toFixed(1)+' MB';
+
+function select(file, name) {
+  if (!file || !file.size) throw Error('Choose a non-empty MP4.');
+  selected = { blob: file, name };
+  $('yt-selected').textContent = name + ' · ' + (file.size / 1048576).toFixed(1) + ' MB';
+  updateSetupSteps();
 }
-let thumbnail;
-let playlistsEnabled=false;
-$('yt-load-playlists').onclick=async()=>{
-  const list=$('yt-playlist');
-  try{
-    const account=active();
-    if(!account.saved)throw Error('Use the saved channel to add to a playlist.');
-    if(!playlistsEnabled)throw Error('Renew Google access above and allow the new playlist permission.');
-    const {playlists}=await serverRequest({action:'playlists'});
-    list.replaceChildren(new Option('Do not add to a playlist',''));
-    for(const item of playlists)list.add(new Option(item.title,item.id));
-    say(playlists.length?'Choose a playlist.':'No playlists found for this channel.');
-  }catch(error){say(error.message)}
+
+$('yt-load-playlists').onclick = async () => {
+  const list = $('yt-playlist');
+  try {
+    const targets = activeAccounts().filter(a => a.saved);
+    const account = targets[0];
+    if (!account) throw Error('Select a saved channel to load playlists.');
+    const { playlists } = await serverRequest({ action: 'playlists', channelId: account.channel.id });
+    list.replaceChildren(new Option('Do not add to a playlist', ''));
+    for (const item of playlists) list.add(new Option(item.title, item.id));
+    say(playlists.length ? 'Loaded playlists for ' + account.channel.title + '.' : 'No playlists found for ' + account.channel.title + '.');
+  } catch (error) { say(error.message); }
 };
-$('yt-thumbnail').onchange=event=>{
-  try{
-    const file=event.target.files[0];
-    if(!file){thumbnail=null;$('yt-thumbnail-selected').textContent='No thumbnail selected.';$('yt-thumbnail-preview').hidden=true;return}
-    if(!['image/jpeg','image/png'].includes(file.type))throw Error('Choose a JPG or PNG thumbnail.');
-    if(file.size>2*1024*1024)throw Error('Thumbnail must be 2 MiB or smaller.');
-    thumbnail=file;
-    $('yt-thumbnail-selected').textContent=file.name+' · '+(file.size/1048576).toFixed(2)+' MiB';
-    const url=URL.createObjectURL(file);
-    $('yt-thumbnail-preview').src=url;
-    $('yt-thumbnail-preview').hidden=false;
+
+$('yt-thumbnail').onchange = event => {
+  try {
+    const file = event.target.files[0];
+    if (thumbnailUrl) { URL.revokeObjectURL(thumbnailUrl); thumbnailUrl = null; }
+    if (!file) {
+      thumbnail = null;
+      $('yt-thumbnail-selected').textContent = 'No custom thumbnail selected.';
+      $('yt-thumbnail-preview').hidden = true;
+      return;
+    }
+    if (!['image/jpeg', 'image/png'].includes(file.type)) throw Error('Choose a JPG or PNG thumbnail.');
+    if (file.size > 2 * 1024 * 1024) throw Error('Thumbnail must be 2 MiB or smaller.');
+    thumbnail = file;
+    $('yt-thumbnail-selected').textContent = file.name + ' · ' + (file.size / 1048576).toFixed(2) + ' MiB';
+    thumbnailUrl = URL.createObjectURL(file);
+    $('yt-thumbnail-preview').src = thumbnailUrl;
+    $('yt-thumbnail-preview').hidden = false;
     settingsChanged();
-  }catch(error){thumbnail=null;$('yt-thumbnail').value='';$('yt-thumbnail-preview').hidden=true;say(error.message)}
+  } catch (error) {
+    thumbnail = null;
+    $('yt-thumbnail').value = '';
+    $('yt-thumbnail-preview').hidden = true;
+    say(error.message);
+  }
 };
-async function makeThumbnail(blob){
-  const url=URL.createObjectURL(blob);
-  const video=document.createElement('video');
-  video.muted=true;video.playsInline=true;video.preload='metadata';
-  try{
-    await new Promise((resolve,reject)=>{
-      video.onloadedmetadata=resolve;video.onerror=()=>reject(Error('Could not read a frame from this MP4.'));video.src=url;
+
+async function makeThumbnail(blob) {
+  const url = URL.createObjectURL(blob);
+  const video = document.createElement('video');
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = 'metadata';
+  try {
+    await new Promise((resolve, reject) => {
+      video.onloadedmetadata = resolve;
+      video.onerror = () => reject(Error('Could not read a frame from this MP4.'));
+      video.src = url;
     });
-    const point=Math.min(.75,Math.max(0,(video.duration||1)/2));
-    await new Promise((resolve,reject)=>{
-      video.onseeked=resolve;video.onerror=()=>reject(Error('Could not seek the MP4 for a thumbnail.'));video.currentTime=point;
+    const point = Math.min(0.75, Math.max(0, (video.duration || 1) / 2));
+    await new Promise((resolve, reject) => {
+      video.onseeked = resolve;
+      video.onerror = () => reject(Error('Could not seek the MP4 for a thumbnail.'));
+      video.currentTime = point;
     });
-    const canvas=document.createElement('canvas');canvas.width=1280;canvas.height=720;
-    const scale=Math.max(canvas.width/video.videoWidth,canvas.height/video.videoHeight);
-    const width=video.videoWidth*scale,height=video.videoHeight*scale;
-    canvas.getContext('2d').drawImage(video,(canvas.width-width)/2,(canvas.height-height)/2,width,height);
-    const image=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.9));
-    return image&&new File([image],'auto-thumbnail.jpg',{type:'image/jpeg'});
-  }finally{URL.revokeObjectURL(url);video.remove()}
+    const canvas = document.createElement('canvas');
+    canvas.width = 1280;
+    canvas.height = 720;
+    const scale = Math.max(canvas.width / video.videoWidth, canvas.height / video.videoHeight);
+    const w = video.videoWidth * scale;
+    const h = video.videoHeight * scale;
+    canvas.getContext('2d').drawImage(video, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+    const image = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+    return image && new File([image], 'auto-thumbnail.jpg', { type: 'image/jpeg' });
+  } finally { URL.revokeObjectURL(url); video.remove(); }
 }
-$('yt-file').onchange=event=>{
-  try{const file=event.target.files[0];if(file){if(!/\.mp4$/i.test(file.name))throw Error('Choose an MP4 file.');select(file,file.name)}}catch(error){say(error.message)}
+
+$('yt-file').onchange = event => {
+  try {
+    const file = event.target.files[0];
+    if (file) {
+      if (!/\.mp4$/i.test(file.name)) throw Error('Choose an MP4 file.');
+      select(file, file.name);
+    }
+  } catch (error) { say(error.message); }
 };
-async function latest(){
-  try{
-    if(!download.href.startsWith('blob:')||download.hidden)throw Error('Render an MP4 or choose a file first.');
-    const response=await fetch(download.href);
-    if(!response.ok)throw Error('The latest render is unavailable.');
-    select(await response.blob(),download.download);
-  }catch(error){say(error.message)}
+
+async function latest() {
+  try {
+    if (!download.href.startsWith('blob:') || download.hidden) throw Error('Render an MP4 or choose a file first.');
+    const response = await fetch(download.href);
+    if (!response.ok) throw Error('The latest render is unavailable.');
+    select(await response.blob(), download.download);
+  } catch (error) { say(error.message); }
 }
-$('yt-render').onclick=latest;
-$('yt-from-render').onclick=()=>void latest();
-function renderVisibility(){
-  $('yt-render').hidden=$('yt-from-render').hidden=download.hidden||!download.hasAttribute('href');
+$('yt-render').onclick = latest;
+$('yt-from-render').onclick = () => void latest();
+function renderVisibility() {
+  $('yt-render').hidden = $('yt-from-render').hidden = download.hidden || !download.hasAttribute('href');
 }
-new MutationObserver(renderVisibility).observe(download,{attributes:true,attributeFilter:['hidden','href']});
+new MutationObserver(renderVisibility).observe(download, { attributes: true, attributeFilter: ['hidden', 'href'] });
 renderVisibility();
 
-function applyMeta(data){
-  const alt=$('yt-options');
-  alt.replaceChildren(new Option('Choose a title',''));
-  const titles=(data.titles||[]).filter(x=>typeof x==='string'&&x.trim()).slice(0,3);
-  titles.forEach(title=>alt.add(new Option(title,title)));
-  if(titles.length)$('yt-title').value=titles[0].slice(0,100);
-  for(const name of ['description','hashtags','tags']){
-    if(Array.isArray(data[name]))$('yt-'+name).value=data[name].join(name==='tags'?', ':' ');
-    else if(typeof data[name]==='string')$('yt-'+name).value=data[name];
-  }
-  save();
-  settingsChanged();
-}
-$('yt-options').onchange=()=>{
-  if(!value('options'))return;
-  $('yt-title').value=value('options').slice(0,100);
-  save();
-  settingsChanged();
-};
-$('yt-import').onchange=async event=>{
-  try{const file=event.target.files[0];if(file&&file.size<=32000){applyMeta(parseMetadata(await file.text()));say('Metadata imported. Review the title and upload settings.')}else if(file)say('Use a metadata file of 32 KB or less.')}catch(error){say('Could not import metadata. '+error.message)}
-};
-function updateArmed(){$('yt-cancel').hidden=!armed}
-function clearArmed(){
-  armed=null;
-  updateArmed();
-}
-function settingsChanged(){
-  if(!armed)return;
-  clearArmed();
-  say('Upload settings changed. Approve the next render again to use these settings.');
-}
-$('yt-cancel').onclick=()=>{clearArmed();say('Automatic upload disarmed.')};
-
-function uploadSummary(metadata,account){
-  const audience=metadata.status.selfDeclaredMadeForKids?'Made for kids':'Not made for kids';
-  return metadata.snippet.title+'\nChannel: '+account.channel.title+'\nVisibility: '+metadata.status.privacyStatus+'\nAudience: '+audience+
-    '\nCategory: '+metadata.snippet.categoryId+' · Language: '+metadata.snippet.defaultLanguage+
-    '\nAltered/synthetic disclosure: '+(metadata.status.containsSyntheticMedia?'Yes':'No')+
-    '\nThumbnail: '+(thumbnail?'Selected custom image':'Automatic frame from the MP4')+
-    (metadata.status.publishAt?'\nPublishes: '+new Date(metadata.status.publishAt).toLocaleString():'');
+function renderTitleChips(titles) {
+  const wrap = $('yt-title-chips');
+  if (!wrap) return;
+  wrap.replaceChildren();
+  wrap.hidden = titles.length === 0;
+  titles.forEach((title, idx) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'yt-chip' + (idx === 0 ? ' active' : '');
+    btn.textContent = title.slice(0, 60) + (title.length > 60 ? '…' : '');
+    btn.title = title;
+    btn.onclick = () => {
+      $('yt-title').value = title.slice(0, 100);
+      for (const chip of wrap.querySelectorAll('.yt-chip')) chip.classList.toggle('active', chip === btn);
+      save();
+      updateCharCounters();
+      settingsChanged();
+    };
+    wrap.append(btn);
+  });
 }
 
-async function send(source,metadata,account,requestedEpisodeId=''){
-  if(busy)return;
-  const targetPlaylist=value('playlist');
-  const relatedVideo=value('relatedVideo');
-  busy=true;
-  clearArmed();
-  const startedAt=performance.now();
-  const gauge=$('yt-progress');
-  const panel=$('yt-transfer');
-  const heading=$('yt-transfer-title');
-  const status=$('yt-transfer-result');
-  const link=$('youtube-output');
-  const receiptLink=$('youtube-receipt');
-  let percent=0;
-  const megabytes=bytes=>(bytes/1048576).toFixed(1)+' MiB';
-  function updateProgress(){
-    const seconds=Math.floor((performance.now()-startedAt)/1000);
-    const elapsed=Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
-    $('yt-elapsed').textContent=elapsed+' elapsed';
-    gauge.value=percent;
-    $('yt-transfer-stats').textContent=Math.floor(percent)+'% · '+
-      megabytes(source.blob.size*percent/100)+' / '+megabytes(source.blob.size);
+function applyMeta(data) {
+  const alt = $('yt-options');
+  alt.replaceChildren(new Option('Choose a title', ''));
+  const titles = (data.titles || []).filter(x => typeof x === 'string' && x.trim()).slice(0, 3);
+  titles.forEach(title => alt.add(new Option(title, title)));
+  renderTitleChips(titles);
+  if (titles.length) $('yt-title').value = titles[0].slice(0, 100);
+  for (const name of ['description', 'hashtags', 'tags']) {
+    if (Array.isArray(data[name])) $('yt-' + name).value = data[name].join(name === 'tags' ? ', ' : ' ');
+    else if (typeof data[name] === 'string') $('yt-' + name).value = data[name];
   }
-  const onProgress=progress=>{if(Number.isFinite(progress))percent=Math.min(100,Math.max(percent,progress));};
-  $('yt-submit').disabled=true;modeChanged();
-  panel.hidden=false;
-  panel.dataset.state='uploading';
-  heading.textContent='Uploading to YouTube';
-  $('yt-transfer-video').textContent=metadata.snippet.title+' · '+account.channel.title;
-  gauge.hidden=false;
-  status.hidden=true;
-  link.hidden=true;
-  link.removeAttribute('href');
-  receiptLink.hidden=true;
-  receiptLink.removeAttribute('href');
-  say('');
-  updateProgress();
-  const clock=setInterval(updateProgress,1000);
-  panel.scrollIntoView({block:'nearest'});
-  try{
-    heading.textContent='Checking for duplicate upload';
-    $('yt-transfer-video').textContent='Calculating SHA-256 · '+metadata.snippet.title+' · '+account.channel.title;
-    say('Calculating the MP4 SHA-256 hash and checking the episode manifest…');
-    const contentHash=await sha256Blob(source.blob);
-    let episodeId=String(requestedEpisodeId||'').trim();
-    if(!episodeId){episodeId='ep-'+contentHash.slice(0,16);$('yt-episodeId').value=episodeId;save()}
-    if(!episodeIdValid(episodeId))throw Object.assign(Error('Episode ID must use letters, numbers, dots, dashes or underscores.'),{duplicate:true});
-    const local=duplicateLocal(account.channel.id,episodeId,contentHash,metadata.snippet.title);
-    if(local)throw Object.assign(Error('Duplicate upload blocked. Matching episode ID, MP4 hash, or title already exists: '+(local.videoId||local.title)),{duplicate:true});
-    if(account.saved){
-      const remote=await serverRequest({action:'check_duplicate',channelId:account.channel.id,episodeId,contentHash,metadata});
-      if(remote.duplicate)throw Object.assign(Error('Duplicate upload blocked. Matching episode ID, MP4 hash, or title already exists: '+
-        remote.matches.map(item=>item.videoId||item.title).join(', ')),{duplicate:true});
-    }
-    const options={blob:source.blob,metadata,onProgress,episodeId,contentHash};
-    heading.textContent='Uploading to YouTube';
-    $('yt-transfer-video').textContent=metadata.snippet.title+' · '+account.channel.title;
-    say('No duplicate found. Uploading as '+metadata.status.privacyStatus+'…');
-    const result=account.saved
-      ? await uploadPrivate({...options,channelId:account.channel.id})
-      : await uploadVideo({...options,token:account.token});
-    percent=100;
-    updateProgress();
-    panel.dataset.state='success';
-    heading.textContent='Upload successful';
-    const confirmed=result.status?.privacyStatus;
-    const receipt=receiptFor(result,metadata,account,episodeId,contentHash,source.blob.size);
-    offerReceipt(receipt);
-    let playlistNote='';
-    if(targetPlaylist){
-      try{
-        if(!account.saved)throw Error('Choose the saved channel for playlists.');
-        await serverRequest({action:'add_to_playlist',playlistId:targetPlaylist,videoId:result.id});
-        playlistNote=' Added to playlist.';
-      }catch(error){playlistNote=' Playlist not added: '+error.message}
-    }
-    let thumbnailNote='';
-    let thumbnailToSend=thumbnail;
-    if(!thumbnailToSend){
-      try{thumbnailToSend=await makeThumbnail(source.blob)}catch{}
-    }
-    if(thumbnailToSend){
-      try{
-        if(account.saved)await uploadSavedThumbnail({videoId:result.id,blob:thumbnailToSend,key:undefined});
-        else await uploadThumbnail({token:account.token,videoId:result.id,blob:thumbnailToSend});
-        thumbnailNote=' Thumbnail attached'+(thumbnail?'':' automatically from the video frame')+'.';
-      }catch(error){thumbnailNote=' Thumbnail failed: '+error.message}
-    }
-    status.textContent=(confirmed?'Visibility: '+confirmed+'. ':'Check visibility in Studio. ')+
-      (metadata.status.publishAt?' Scheduled for '+new Date(metadata.status.publishAt).toLocaleString()+'. ':'')+
-      'Video ID: '+result.id+'. Episode ID: '+episodeId+'. SHA-256: '+contentHash+'. YouTube may still be processing the video.'+playlistNote+thumbnailNote+
-      (result.receiptSaved===false?' Receipt manifest warning: upload succeeded, but the server could not save its manifest. Do not retry without checking Studio.':'')+
-      (relatedVideo?' Set the Shorts Related video control manually in Studio.':'');
-    status.hidden=false;
-    link.href='https://studio.youtube.com/video/'+encodeURIComponent(result.id)+'/edit';
-    link.hidden=false;
-  }catch(error){
-    updateProgress();
-    panel.dataset.state='error';
-    heading.textContent=error.duplicate?'Duplicate upload blocked':'Upload could not be confirmed';
-    status.textContent=error.message;
-    status.hidden=false;
-  }finally{
-    clearInterval(clock);
-    busy=false;$('yt-submit').disabled=false;modeChanged();
-    void uploadNextAutomaticRender();;
-  }
+  save();
+  updateCharCounters();
+  updateSetupSteps();
+  settingsChanged();
 }
-$('yt-form').onsubmit=event=>{
-  event.preventDefault();save();
+
+$('yt-options').onchange = () => {
+  if (!value('options')) return;
+  $('yt-title').value = value('options').slice(0, 100);
+  save();
+  updateCharCounters();
+  settingsChanged();
+};
+
+$('yt-import').onchange = async event => {
   try {
-    if(value('mode')==='draft'){say('Draft saved on this device.');return}
-    const settings=values(),account=active(),metadata=videoMetadata(settings);
-    if(!selected)throw Error('Choose an MP4 or use the latest render.');
-    if(!window.confirm('Upload '+selected.name+'?\n\n'+uploadSummary(metadata,account)))return;
-    void send(selected,metadata,account,settings.episodeId);
-  }catch(error){say(error.message)}
+    const file = event.target.files[0];
+    if (file && file.size <= 32000) {
+      applyMeta(parseMetadata(await file.text()));
+      say('Metadata imported. Review the title and upload settings.');
+    } else if (file) say('Use a metadata file of 32 KB or less.');
+  } catch (error) { say('Could not import metadata. ' + error.message); }
 };
-$('yt-arm').onclick=()=>{
-  try{
-    const settings=values(),account=active(),metadata=videoMetadata(settings);
-    if(!window.confirm('Automatically upload the next completed render?\n\n'+uploadSummary(metadata,account)))return;
-    armed={metadata,episodeId:settings.episodeId,channelId:account.channel.id,account};updateArmed();
-    say('Armed for the next completed render in this tab. Keep the tab open.');
-  }catch(error){say(error.message)}
+
+function updateArmed() { $('yt-cancel').hidden = !armed; }
+function clearArmed() { armed = null; updateArmed(); }
+function settingsChanged() {
+  if (!armed) return;
+  clearArmed();
+  say('Upload settings changed. Arm the next render again to apply these settings.');
+}
+$('yt-cancel').onclick = () => { clearArmed(); say('Armed upload cancelled.'); };
+
+function uploadSummary(metadata, targetAccounts) {
+  const audience = metadata.status.selfDeclaredMadeForKids ? 'Made for kids' : 'Not made for kids';
+  const channelNames = targetAccounts.map(a => a.channel.title + (a.saved ? ' (Saved)' : ' (Temp)')).join('\n  • ');
+  return 'Title: ' + metadata.snippet.title +
+    '\nChannels (' + targetAccounts.length + '):\n  • ' + channelNames +
+    '\nVisibility: ' + metadata.status.privacyStatus +
+    '\nAudience: ' + audience +
+    '\nCategory: ' + metadata.snippet.categoryId + ' · Language: ' + metadata.snippet.defaultLanguage +
+    '\nAltered/synthetic disclosure: ' + (metadata.status.containsSyntheticMedia ? 'Yes' : 'No') +
+    '\nThumbnail: ' + (thumbnail ? 'Selected custom image' : 'Auto-generated frame from MP4') +
+    (metadata.status.publishAt ? '\nPublishes: ' + new Date(metadata.status.publishAt).toLocaleString() : '');
+}
+
+const megabytes = bytes => (bytes / 1048576).toFixed(1) + ' MiB';
+
+$('yt-transfer-close').onclick = () => { $('yt-transfer').hidden = true; };
+$('yt-receipts-all').onclick = () => {
+  if (!latestReceipts.length) return;
+  const blob = new Blob([JSON.stringify(latestReceipts, null, 2) + '\n'], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'YouTube-Receipts-All.json';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
-function removeAutomaticPermission(){
+
+// Simultaneous multi-channel uploader with per-channel progress cards
+async function sendMultiple(source, metadata, targetAccounts, requestedEpisodeId = '') {
+  if (busy) return;
+  if (!targetAccounts.length) return say('Select at least one YouTube channel.');
+  const targetPlaylist = value('playlist');
+  const relatedVideo = value('relatedVideo');
+  busy = true;
+  clearArmed();
+  latestReceipts.length = 0;
+
+  const startedAt = performance.now();
+  const panel = $('yt-transfer');
+  const heading = $('yt-transfer-title');
+  const badge = $('yt-transfer-badge');
+  const gauge = $('yt-progress');
+  const statusEl = $('yt-transfer-result');
+  const listEl = $('yt-transfer-list');
+  const closeBtn = $('yt-transfer-close');
+  const allReceiptsBtn = $('yt-receipts-all');
+  const singleLink = $('youtube-output');
+  const singleReceipt = $('youtube-receipt');
+
+  $('yt-submit').disabled = true;
+  modeChanged();
+  panel.hidden = false;
+  panel.dataset.state = 'uploading';
+  closeBtn.hidden = true;
+  allReceiptsBtn.hidden = true;
+  statusEl.hidden = true;
+  singleLink.hidden = true;
+  singleReceipt.hidden = true;
+  listEl.replaceChildren();
+  heading.textContent = targetAccounts.length > 1
+    ? 'Uploading to ' + targetAccounts.length + ' channels simultaneously'
+    : 'Uploading to YouTube';
+  badge.className = 'badge';
+  badge.textContent = 'Running';
+  $('yt-transfer-video').textContent = metadata.snippet.title + ' · ' + megabytes(source.blob.size);
+  say('');
+
+  // Pre-build per-channel progress cards
+  const jobStates = targetAccounts.map(account => {
+    const card = document.createElement('div');
+    card.className = 'yt-job-card';
+    card.dataset.state = 'uploading';
+
+    const top = document.createElement('div');
+    top.className = 'yt-job-top';
+    const title = document.createElement('strong');
+    title.textContent = account.channel.title;
+    const pill = document.createElement('span');
+    pill.className = 'badge';
+    pill.textContent = 'Hashing MP4…';
+    top.append(title, pill);
+
+    const bar = document.createElement('progress');
+    bar.max = 100;
+    bar.value = 0;
+    const detail = document.createElement('small');
+    detail.textContent = 'Preparing upload…';
+    const actions = document.createElement('div');
+    actions.className = 'yt-job-actions';
+    actions.hidden = true;
+
+    card.append(top, bar, detail, actions);
+    listEl.append(card);
+    return { account, card, pill, bar, detail, actions, percent: 0, done: false, ok: false };
+  });
+
+  const updateOverall = () => {
+    const seconds = Math.max(0.01, (performance.now() - startedAt) / 1000);
+    const whole = Math.floor(seconds);
+    $('yt-elapsed').textContent = Math.floor(whole / 60) + ':' + String(whole % 60).padStart(2, '0') + ' elapsed';
+    const avg = jobStates.reduce((s, j) => s + j.percent, 0) / jobStates.length;
+    gauge.value = avg;
+    const totalBytes = source.blob.size * jobStates.length;
+    const sentBytes = totalBytes * (avg / 100);
+    const speed = sentBytes / 1048576 / seconds;
+    const doneCount = jobStates.filter(j => j.done).length;
+    $('yt-transfer-stats').textContent =
+      Math.floor(avg) + '% · ' + megabytes(sentBytes) + ' / ' + megabytes(totalBytes) +
+      (speed > 0.05 ? ' · ' + speed.toFixed(1) + ' MB/s' : '') +
+      (jobStates.length > 1 ? ' · ' + doneCount + ' / ' + jobStates.length + ' finished' : '');
+  };
+  updateOverall();
+  const clock = setInterval(updateOverall, 500);
+  panel.scrollIntoView({ block: 'nearest' });
+
+  try {
+    const contentHash = await sha256Blob(source.blob);
+    let baseEpisodeId = String(requestedEpisodeId || '').trim();
+    if (!baseEpisodeId) {
+      baseEpisodeId = 'ep-' + contentHash.slice(0, 16);
+      $('yt-episodeId').value = baseEpisodeId;
+      save();
+    }
+    if (!episodeIdValid(baseEpisodeId)) throw Error('Episode ID must use letters, numbers, dots, dashes or underscores.');
+
+    // Auto-generate one shared thumbnail frame if no custom thumbnail was chosen
+    let sharedThumb = thumbnail;
+    if (!sharedThumb) {
+      try { sharedThumb = await makeThumbnail(source.blob); } catch {}
+    }
+
+    await Promise.allSettled(jobStates.map(async job => {
+      const { account, card, pill, bar, detail, actions } = job;
+      try {
+        pill.textContent = 'Checking duplicate…';
+        const local = duplicateLocal(account.channel.id, baseEpisodeId, contentHash, metadata.snippet.title);
+        if (local) throw Object.assign(Error('Duplicate blocked: ' + (local.videoId || local.title)), { duplicate: true });
+        if (account.saved) {
+          const remote = await serverRequest({
+            action: 'check_duplicate', channelId: account.channel.id, episodeId: baseEpisodeId, contentHash, metadata
+          });
+          if (remote.duplicate) {
+            throw Object.assign(Error('Duplicate blocked: ' + remote.matches.map(m => m.videoId || m.title).join(', ')), { duplicate: true });
+          }
+        }
+        pill.textContent = 'Uploading…';
+        detail.textContent = 'Sending MP4 as ' + metadata.status.privacyStatus + '…';
+        const onProgress = p => {
+          if (Number.isFinite(p)) {
+            job.percent = Math.min(100, Math.max(job.percent, p));
+            bar.value = job.percent;
+            detail.textContent = Math.floor(job.percent) + '% · ' + megabytes(source.blob.size * job.percent / 100) + ' / ' + megabytes(source.blob.size);
+          }
+        };
+        const options = { blob: source.blob, metadata, onProgress, episodeId: baseEpisodeId, contentHash };
+        const result = account.saved
+          ? await uploadPrivate({ ...options, channelId: account.channel.id })
+          : await uploadVideo({ ...options, token: account.token });
+        job.percent = 100;
+        bar.value = 100;
+        const receipt = receiptFor(result, metadata, account, baseEpisodeId, contentHash, source.blob.size);
+        latestReceipts.push(receipt);
+        offerReceipt(receipt);
+
+        let extraNote = '';
+        if (targetPlaylist && account.saved && account === targetAccounts.find(a => a.saved)) {
+          try {
+            await serverRequest({ action: 'add_to_playlist', channelId: account.channel.id, playlistId: targetPlaylist, videoId: result.id });
+            extraNote += ' · Added to playlist';
+          } catch (err) { extraNote += ' · Playlist failed: ' + err.message; }
+        }
+        if (sharedThumb) {
+          try {
+            if (account.saved) await uploadSavedThumbnail({ videoId: result.id, channelId: account.channel.id, blob: sharedThumb });
+            else await uploadThumbnail({ token: account.token, videoId: result.id, blob: sharedThumb });
+            extraNote += thumbnail ? ' · Custom thumbnail set' : ' · Auto thumbnail set';
+          } catch (err) { extraNote += ' · Thumbnail failed: ' + err.message; }
+        }
+
+        const studioUrl = 'https://studio.youtube.com/video/' + encodeURIComponent(result.id) + '/edit';
+        card.dataset.state = 'success';
+        pill.className = 'badge ok';
+        pill.textContent = 'Uploaded';
+        detail.textContent = 'Visibility: ' + (result.status?.privacyStatus || metadata.status.privacyStatus) +
+          ' · Video ID: ' + result.id + extraNote +
+          (relatedVideo ? ' · Set Related video in Studio' : '');
+
+        const openLink = document.createElement('a');
+        openLink.className = 'download';
+        openLink.href = studioUrl;
+        openLink.target = '_blank';
+        openLink.rel = 'noopener';
+        openLink.textContent = 'Open in Studio';
+        const rcptUrl = URL.createObjectURL(new Blob([JSON.stringify(receipt, null, 2) + '\n'], { type: 'application/json' }));
+        const rcptLink = document.createElement('a');
+        rcptLink.className = 'download secondary';
+        rcptLink.href = rcptUrl;
+        rcptLink.download = 'YouTube-Receipt-' + account.channel.id + '.json';
+        rcptLink.textContent = 'Receipt JSON';
+        actions.append(openLink, rcptLink);
+        actions.hidden = false;
+        job.ok = true;
+
+        if (targetAccounts.length === 1) {
+          singleLink.href = studioUrl;
+          singleLink.hidden = false;
+        }
+      } catch (error) {
+        card.dataset.state = 'error';
+        pill.className = error.duplicate ? 'badge warn' : 'badge err';
+        pill.textContent = error.duplicate ? 'Duplicate' : 'Failed';
+        detail.textContent = error.message;
+      } finally {
+        job.done = true;
+      }
+    }));
+
+    updateOverall();
+    const okCount = jobStates.filter(j => j.ok).length;
+    const failCount = jobStates.length - okCount;
+    if (okCount === jobStates.length) {
+      panel.dataset.state = 'success';
+      heading.textContent = jobStates.length > 1 ? 'All ' + okCount + ' channel uploads succeeded' : 'Upload successful';
+      badge.className = 'badge ok';
+      badge.textContent = 'Complete';
+    } else if (okCount > 0) {
+      panel.dataset.state = 'uploading';
+      heading.textContent = okCount + ' uploaded · ' + failCount + ' failed';
+      badge.className = 'badge warn';
+      badge.textContent = 'Partial';
+    } else {
+      panel.dataset.state = 'error';
+      heading.textContent = 'Upload failed';
+      badge.className = 'badge err';
+      badge.textContent = 'Error';
+    }
+    allReceiptsBtn.hidden = latestReceipts.length < 2;
+    statusEl.textContent = okCount + ' of ' + jobStates.length + ' channels confirmed. YouTube may still be processing the videos.';
+    statusEl.hidden = false;
+  } catch (error) {
+    panel.dataset.state = 'error';
+    heading.textContent = 'Upload could not start';
+    badge.className = 'badge err';
+    badge.textContent = 'Error';
+    statusEl.textContent = error.message;
+    statusEl.hidden = false;
+  } finally {
+    clearInterval(clock);
+    closeBtn.hidden = false;
+    busy = false;
+    modeChanged();
+    void uploadNextAutomaticRender();
+  }
+}
+
+$('yt-form').onsubmit = async event => {
+  event.preventDefault();
+  save();
+  try {
+    if (value('mode') === 'draft') { say('Draft saved on this device.'); return; }
+    const settings = values();
+    const targets = requireActiveAccounts();
+    const metadata = videoMetadata(settings);
+    if (!selected) throw Error('Choose an MP4 or use your latest render.');
+    const ok = await confirmAction({
+      title: 'Upload to ' + targets.length + (targets.length === 1 ? ' channel?' : ' channels simultaneously?'),
+      body: 'File: ' + selected.name + ' (' + megabytes(selected.blob.size) + ')\n' + uploadSummary(metadata, targets),
+      okLabel: targets.length > 1 ? 'Upload to all ' + targets.length : 'Start upload'
+    });
+    if (!ok) return;
+    void sendMultiple(selected, metadata, targets, settings.episodeId);
+  } catch (error) { say(error.message); }
+};
+
+$('yt-arm').onclick = async () => {
+  try {
+    const settings = values();
+    const targets = requireActiveAccounts();
+    const metadata = videoMetadata(settings);
+    const ok = await confirmAction({
+      title: 'Arm upload after next render?',
+      body: uploadSummary(metadata, targets),
+      okLabel: 'Arm upload'
+    });
+    if (!ok) return;
+    armed = { metadata, episodeId: settings.episodeId, targets: [...targets] };
+    updateArmed();
+    say('Armed for the next completed render across ' + targets.length + (targets.length === 1 ? ' channel.' : ' channels.'));
+  } catch (error) { say(error.message); }
+};
+
+function removeAutomaticPermission() {
   localStorage.removeItem(automaticKey);
-  autoQueue.length=0;
+  autoQueue.length = 0;
   updateAutomaticPanel();
 }
-$('yt-auto-enable').onclick=()=>{
-  try{
-    const account=active();
-    if(!account.saved)throw Error('Connect a saved YouTube channel first.');
-    if(!confirm('Enable automatic private uploads to '+account.channel.title+'?\n\n'+
-      'Future MP4 renders in this browser will upload as Private with the title, description, tags, hashtags and audience currently set on the YouTube page. Turn this off at any time.'))return;
-    localStorage.setItem(automaticKey,JSON.stringify({grant:crypto.randomUUID(),channelId:account.channel.id,channelTitle:account.channel.title}));
-    $('yt-mode').value='private';
+
+$('yt-auto-enable').onclick = async () => {
+  try {
+    const targets = requireActiveAccounts().filter(a => a.saved);
+    if (!targets.length) throw Error('Select at least one saved YouTube channel first.');
+    const ok = await confirmAction({
+      title: 'Enable automatic private uploads?',
+      body: 'Future MP4 renders in this browser will upload privately to:\n  • ' +
+        targets.map(a => a.channel.title).join('\n  • ') +
+        '\n\nYou can turn this off anytime.',
+      okLabel: 'Enable auto-upload'
+    });
+    if (!ok) return;
+    localStorage.setItem(automaticKey, JSON.stringify({
+      grant: crypto.randomUUID(),
+      channels: targets.map(a => ({ id: a.channel.id, title: a.channel.title })),
+      channelId: targets[0].channel.id,
+      channelTitle: targets[0].channel.title
+    }));
+    $('yt-mode').value = 'private';
     clearArmed();
     save();
     modeChanged();
-    say('Automatic private uploads enabled. The next finished render will upload automatically.');
-  }catch(error){say(error.message)}
+    say('Automatic private uploads enabled for ' + targets.length + (targets.length === 1 ? ' channel.' : ' channels.'));
+  } catch (error) { say(error.message); }
 };
-$('yt-auto-off').onclick=()=>{
-  try{removeAutomaticPermission();say('Automatic uploads turned off.')}
-  catch(error){say('Could not turn off automatic uploads. Check browser storage permissions.')}
+
+$('yt-auto-off').onclick = () => {
+  try { removeAutomaticPermission(); say('Automatic uploads turned off.'); }
+  catch { say('Could not turn off automatic uploads. Check browser storage permissions.'); }
 };
-window.addEventListener('storage',event=>{
-  if(event.key!==automaticKey&&event.key!==null)return;
-  const permission=automaticPermission();
-  // Drop queued work on any change to the grant, including in another tab.
-  autoQueue.length=0;
-  if(permission&&hostedClient&&!connectionRestore)connectionRestore=refreshSavedChannel();
+
+window.addEventListener('storage', event => {
+  if (event.key !== automaticKey && event.key !== null) return;
+  const permission = automaticPermission();
+  autoQueue.length = 0;
+  if (permission && hostedClient && !connectionRestore) connectionRestore = refreshSavedChannel();
   updateAutomaticPanel();
 });
-function automaticNotice(message){
-  say(message);
-  $('yt-auto-render-state').textContent=message;
-}
-async function uploadNextAutomaticRender(){
-  if(busy||!autoQueue.length)return;
-  const permission=automaticPermission();
-  const account=credentials;
-  if(!permission||!account?.saved||permission.channelId!==account.channel.id||value('mode')!=='private'){
-    autoQueue.length=0;
+
+async function uploadNextAutomaticRender() {
+  if (busy || !autoQueue.length) return;
+  const permission = automaticPermission();
+  if (!permission || value('mode') !== 'private') {
+    autoQueue.length = 0;
     updateAutomaticPanel();
     return;
   }
-  const job=autoQueue.shift();
-  updateAutomaticPanel();
-  if(job.grant!==permission.grant)return uploadNextAutomaticRender();
-  await send(job.source,job.metadata,account,job.episodeId);
-}
-window.addEventListener('mp4-rendered',async event=>{
-  const job=armed;
-  const permission=automaticPermission();
-  if(!job&&!permission)return;
-  if(job){
-    clearArmed();
-    try{
-      select(event.detail.blob,event.detail.name);
-      const account=active();
-      if(account!==job.account||account.channel.id!==job.channelId)throw Error('The connected channel changed. Review the video before uploading.');
-      if(busy)throw Error('Another upload is active. Upload this video after it completes.');
-      void send(selected,job.metadata,account,job.episodeId);
-    }catch(error){say(error.message)}
+  const permIds = new Set((permission.channels || []).map(c => c.id));
+  const targets = Array.from(accounts.values()).filter(a => a.saved && !a.sessionMissing && permIds.has(a.channel.id));
+  if (!targets.length) {
+    autoQueue.length = 0;
+    updateAutomaticPanel();
     return;
   }
-  const {id,blob,name}=event.detail;
-  if(!id||seenRenders.has(id))return;
+  const job = autoQueue.shift();
+  updateAutomaticPanel();
+  if (job.grant !== permission.grant) return uploadNextAutomaticRender();
+  await sendMultiple(job.source, job.metadata, targets, '');
+}
+
+window.addEventListener('mp4-rendered', async event => {
+  const job = armed;
+  const permission = automaticPermission();
+  if (!job && !permission) return;
+  if (job) {
+    clearArmed();
+    try {
+      select(event.detail.blob, event.detail.name);
+      if (busy) throw Error('Another upload is active. Upload this video after it completes.');
+      void sendMultiple(selected, job.metadata, job.targets, job.episodeId);
+    } catch (error) { say(error.message); }
+    return;
+  }
+  const { id, blob, name } = event.detail;
+  if (!id || seenRenders.has(id)) return;
   seenRenders.add(id);
   await connectionRestore;
-  // A grant removed while the channel was loading must never start a transfer.
-  if(!permission.grant||automaticPermission()?.grant!==permission.grant)return;
-  if(value('mode')!=='private'||!credentials?.saved||credentials.channel.id!==permission.channelId){
-    updateAutomaticPanel();
-    return;
-  }
-  try{
-    const metadata=videoMetadata({...values(),mode:'private'});
-    select(blob,name);
-    // Automatic renders must derive a fresh episode ID from each MP4 hash;
-    // otherwise a previous manual upload's auto-generated ID would block all later renders.
-    autoQueue.push({source:selected,metadata,episodeId:'',grant:permission.grant});
+  if (!permission.grant || automaticPermission()?.grant !== permission.grant) return;
+  if (value('mode') !== 'private') { updateAutomaticPanel(); return; }
+  try {
+    const metadata = videoMetadata({ ...values(), mode: 'private' });
+    select(blob, name);
+    autoQueue.push({ source: selected, metadata, grant: permission.grant });
     updateAutomaticPanel();
     void uploadNextAutomaticRender();
-  }catch(error){automaticNotice('MP4 ready. Automatic upload skipped. '+error.message)}
+  } catch (error) {
+    say('MP4 ready. Automatic upload skipped. ' + error.message);
+  }
 });
-let savedAccount,pendingGoogle,recoveryReceipt;
-const oauthStorageKey='yt-connection-in-progress';
-const recoveryPrefix='ytb1_';
-function serverPanel(channel,ready=true){
-  $('yt-persistent').hidden=false;
-  $('yt-owner').hidden=ready;
-  $('yt-save-channel').hidden=!ready;
-  $('yt-save-channel').textContent=channel?'Add or renew saved channel':'Connect for private uploads';
-  for(const id of ['yt-forget','yt-key','yt-key-note'])$(id).hidden=!channel;
-  $('yt-server-state').textContent=channel
-    ? channel.title+' · '+channel.id+' · Private uploads only. Disconnecting revokes saved access and worker keys.'
-    : ready?'Save one channel for future uploads. The server encrypts Google access and renews it automatically. Allow channel, upload and playlist permissions during Google sign-in.'
-    :'Server setup is incomplete. Temporary YouTube connections are still available below.';
+
+// Persistent saved-channel connection + mobile recovery
+const oauthStorageKey = 'yt-connection-in-progress';
+const recoveryPrefix = 'ytb1_';
+
+function serverPanel(channel, ready = true) {
+  $('yt-persistent').hidden = false;
+  $('yt-owner').hidden = ready;
+  $('yt-save-channel').hidden = !ready;
+  $('yt-save-channel').textContent = channel ? 'Connect another saved channel' : 'Connect YouTube channel (one-time)';
+  $('yt-server-state').textContent = channel
+    ? 'Channels stay saved across sessions. Connect as many channels as you want — all selected channels upload simultaneously.'
+    : ready
+      ? 'One-time sign-in saves your channel(s) encrypted on the server for browser & AI uploads.'
+      : 'Server OAuth setup is incomplete. You can still use "Add temporary channel" below.';
 }
-const connectionNotes={
-  session:'The sign-in cookie was missing or expired. Open the upload page directly in Chrome or Safari, allow cookies and finish sign-in in this browser within 10 minutes.',
-  tab:'Google opened a different browser. Paste the recovery code you copied before sign-in, then tap Complete connection.',
-  receipt:'The browser dropped the Google return information. Start a new connection from the Chrome or Safari address bar and copy the recovery code before continuing.',
-  state:'The sign-in tabs did not match. Close older sign-in tabs and start again in this one.',
-  canceled:'Google did not complete consent. Select the account that manages your channel and allow both YouTube permissions.',
-  grant:'The Google authorization code expired or was already used. Start a fresh sign-in here.',
-  client:'Google rejected the OAuth client. The site owner must check the client ID and matching client secret in Vercel before you retry.',
-  exchange:'The server could not exchange the Google authorization code. Check the Google web client settings and redirect URI.',
-  offline:'Google did not grant offline access. Choose the correct channel and grant offline access when prompted.',
-  permissions:'Google did not grant all permissions. Select channel, upload and playlist permissions.',
-  api_disabled:'Enable YouTube Data API v3 in the Google Cloud project that owns this web client.',
-  quota:'The YouTube API quota is exhausted. Wait for the quota to reset before reconnecting.',
-  no_channel:'Google returned no YouTube channel. Choose the Google account or Brand Account that manages your channel.',
-  multiple:'Google returned multiple channels. Select a single YouTube channel in the Google account chooser.',
-  channel:'Google sign-in succeeded, but YouTube could not verify the channel. Check channel permissions and YouTube Data API access.',
-  storage:'Google verified the channel but Vercel could not save it. The site owner must check the private Blob store and its production token.',
-  failed:'Could not finish sign-in. Check the app configuration before trying again.',
-  browser:'Google returned successfully but this browser did not retain the saved session. Use the same browser with cookies enabled.',
-  read:'The saved connection could not be loaded. Refresh this page in the same browser before signing in again.'
+
+const connectionNotes = {
+  session: 'The sign-in cookie was missing or expired. Open the upload page directly in Chrome or Safari and finish sign-in within 10 minutes.',
+  tab: 'Google opened a different browser. Paste the recovery code you copied before sign-in, then click Complete connection.',
+  receipt: 'The browser dropped the Google return info. Start a new connection and copy the recovery code before continuing.',
+  state: 'The sign-in tabs did not match. Close older sign-in tabs and try again.',
+  canceled: 'Google did not complete consent. Select your channel and allow all YouTube permissions.',
+  grant: 'The authorization code expired or was already used. Start a fresh sign-in.',
+  client: 'Google rejected the OAuth client. Check YOUTUBE_CLIENT_SECRET in Vercel.',
+  exchange: 'Could not exchange Google authorization code. Check redirect URI and client settings.',
+  offline: 'Google did not grant offline access. Grant offline access when prompted.',
+  permissions: 'Please grant channel, upload, and playlist permissions.',
+  api_disabled: 'Enable YouTube Data API v3 in Google Cloud Console.',
+  quota: 'YouTube API quota is exhausted. Wait for quota reset.',
+  no_channel: 'No YouTube channel found on that Google account.',
+  multiple: 'Multiple channels returned. Select a single channel per sign-in, then repeat to add more.',
+  channel: 'Could not verify the YouTube channel. Check API permissions.',
+  storage: 'Vercel Blob could not save the channel. Check BLOB_READ_WRITE_TOKEN.',
+  failed: 'Could not finish sign-in. Check app configuration.',
+  browser: 'Google succeeded but cookies were not retained. Enable cookies and retry.',
+  read: 'Could not load saved connections. Refresh this page.'
 };
-function connectionNote(message='',ok=false){
-  const note=$('yt-connection-note');
-  note.hidden=!message;
-  note.dataset.ok=String(ok);
-  note.textContent=message;
+
+function connectionNote(message = '', ok = false) {
+  const note = $('yt-connection-note');
+  note.hidden = !message;
+  note.dataset.ok = String(ok);
+  note.textContent = message;
 }
-function sharedProof(flowId,tabProof){
-  try{
-    const attempt=JSON.parse(localStorage.getItem(oauthStorageKey));
-    if(!attempt)return;
-    const matches=Boolean(flowId&&attempt.state===flowId||tabProof&&attempt.proof===tabProof);
-    if(matches||attempt.expires<=Date.now())localStorage.removeItem(oauthStorageKey);
-    if(matches&&attempt.expires>Date.now())return attempt.proof;
-  }catch{}
+
+function sharedProof(flowId, tabProof) {
+  try {
+    const attempt = JSON.parse(localStorage.getItem(oauthStorageKey));
+    if (!attempt) return;
+    const matches = Boolean(flowId && attempt.state === flowId || tabProof && attempt.proof === tabProof);
+    if (matches || attempt.expires <= Date.now()) localStorage.removeItem(oauthStorageKey);
+    if (matches && attempt.expires > Date.now()) return attempt.proof;
+  } catch {}
 }
-async function refreshSavedChannel(result,pending=false){
-  let issue=Object.hasOwn(connectionNotes,result)?connectionNotes[result]:null;
-  try{
-    const status=await serverRequest();
-    const {ready,outcome,playlistsEnabled:playlistGrant}=status;
-    let channel=status.channel;
-    let sessionMissing=false;
-    if(!channel&&!issue){
-      const restored=await restoreCachedSavedChannel();
-      if(restored){channel=restored;sessionMissing=true;}
+
+async function refreshSavedChannel(result, pending = false) {
+  let issue = Object.hasOwn(connectionNotes, result) ? connectionNotes[result] : null;
+  try {
+    const status = await serverRequest();
+    const { ready, outcome, playlistsEnabled: playlistGrant } = status;
+    const liveChannels = Array.isArray(status.channels) && status.channels.length
+      ? status.channels
+      : (status.channel ? [status.channel] : []);
+    let sessionMissing = false;
+    if (!liveChannels.length && !issue) {
+      const restored = await restoreCachedSavedChannel();
+      if (restored) { liveChannels.push(restored); sessionMissing = true; }
     }
-    playlistsEnabled=Boolean(playlistGrant);
-    if(!result&&Object.hasOwn(connectionNotes,outcome))issue=connectionNotes[outcome];
-    if(!result&&outcome==='resume')issue=connectionNotes.receipt;
-    serverPanel(channel,ready);
-    $('yt-recover').hidden=!recoveryReceipt;
-    if(channel){
-      try{localStorage.setItem(savedChannelKey,JSON.stringify(channel))}catch{}
-      savedAccount={channel,saved:true,sessionMissing,expires:Infinity};
-      accounts.set(channel.id,savedAccount);
-      if(!sessionMissing){
-        try{
-          const roster=await serverRequest({action:'saved_channels'});
-          for(const saved of roster.channels||[]){
-            if(saved.id===channel.id)continue;
-            accounts.set(saved.id,{channel:saved,saved:true,sessionMissing:true,expires:Infinity});
-          }
-        }catch{}
+    playlistsEnabled = Boolean(playlistGrant);
+    if (!result && Object.hasOwn(connectionNotes, outcome)) issue = connectionNotes[outcome];
+    if (!result && outcome === 'resume') issue = connectionNotes.receipt;
+    serverPanel(liveChannels[0] || null, ready);
+    $('yt-recover').hidden = !recoveryReceipt;
+
+    if (liveChannels.length) {
+      try { localStorage.setItem(savedChannelKey, JSON.stringify(liveChannels[0])); } catch {}
+      for (const ch of liveChannels) {
+        const acc = { channel: ch, saved: true, sessionMissing, expires: Infinity };
+        accounts.set(ch.id, acc);
+        if (!sessionMissing) selectedChannelIds.add(ch.id);
       }
-      if(!credentials||credentials.channel.id===channel.id)credentials=savedAccount;
+      savedAccount = accounts.get(liveChannels[0].id);
+      if (!sessionMissing) {
+        try {
+          const roster = await serverRequest({ action: 'saved_channels' });
+          const activeSet = new Set(roster.activeIds || liveChannels.map(c => c.id));
+          for (const ch of roster.channels || []) {
+            if (activeSet.has(ch.id)) continue;
+            if (!accounts.has(ch.id)) {
+              accounts.set(ch.id, { channel: ch, saved: true, sessionMissing: true, expires: Infinity });
+            }
+          }
+        } catch {}
+      }
+      if (!credentials) credentials = savedAccount;
+      showAccount();
+    } else {
       showAccount();
     }
-    if(issue)connectionNote(issue);
-    else if(channel&&!sessionMissing)connectionNote(channel.title+' · Saved for private uploads',true);
-    else if(sessionMissing)connectionNote('Saved channel found on server. Select a saved channel to make it the upload target.',true);
-    else if((result||outcome)==='saved')connectionNote(connectionNotes.browser);
-    else if(pending)connectionNote('Sign-in returned without a saved channel. Start the connection again and copy the recovery code before continuing.');
-  }catch(error){
-    serverPanel(null); $('yt-recover').hidden=!recoveryReceipt;
-    connectionNote(issue||connectionNotes.read);
+    if (issue) connectionNote(issue);
+    else if (liveChannels.length && !sessionMissing) {
+      connectionNote(liveChannels.map(c => c.title).join(', ') + ' · Saved & ready', true);
+    } else if (sessionMissing) {
+      connectionNote('Saved channel found. Click the channel card below to reactivate.', true);
+    } else if ((result || outcome) === 'saved') connectionNote(connectionNotes.browser);
+    else if (pending) connectionNote('Sign-in returned without a saved channel. Try again and copy the recovery code before continuing.');
+  } catch {
+    serverPanel(null);
+    $('yt-recover').hidden = !recoveryReceipt;
+    connectionNote(issue || connectionNotes.read);
   }
 }
-async function restoreChannel(){
-  let pending=false,proof;
-  try{
-    pending=Number(sessionStorage.getItem('yt-consent-until'))>Date.now();
-    proof=sessionStorage.getItem('yt-oauth-proof');
+
+async function restoreChannel() {
+  let pending = false;
+  let proof;
+  try {
+    pending = Number(sessionStorage.getItem('yt-consent-until')) > Date.now();
+    proof = sessionStorage.getItem('yt-oauth-proof');
     sessionStorage.removeItem('yt-consent-until');
     sessionStorage.removeItem('yt-oauth-proof');
-  }catch{}
-  const params=new URLSearchParams(location.hash.split('?')[1]);
-  let result=params.get('connection');
-  const receipt=params.get('receipt');
-  if(result||receipt)history.replaceState(null,'','#youtube');
-  const fromSameBrowser=sharedProof(params.get('flow'),proof);
+  } catch {}
+  const params = new URLSearchParams(location.hash.split('?')[1]);
+  let result = params.get('connection');
+  const receipt = params.get('receipt');
+  if (result || receipt) history.replaceState(null, '', '#youtube');
+  const fromSameBrowser = sharedProof(params.get('flow'), proof);
   let recoveryError;
-  if(result==='resume'){
-    recoveryReceipt=receipt;
-    const originalProof=fromSameBrowser||proof;
-    if(!receipt)result='receipt';
-    else if(!originalProof)result='tab';
-    else{
-      try{
-        const resumed=await serverRequest({action:'resume_oauth',proof:originalProof,receipt});
-        result=resumed.outcome;
-        recoveryReceipt=null;
-      }catch(error){
-        result='tab';
-        recoveryError=error.message;
+  if (result === 'resume') {
+    recoveryReceipt = receipt;
+    const originalProof = fromSameBrowser || proof;
+    if (!receipt) result = 'receipt';
+    else if (!originalProof) result = 'tab';
+    else {
+      try {
+        const resumed = await serverRequest({ action: 'resume_oauth', proof: originalProof, receipt });
+        result = resumed.outcome;
+        recoveryReceipt = null;
+      } catch (error) {
+        result = 'tab';
+        recoveryError = error.message;
       }
     }
   }
-  await refreshSavedChannel(result,pending);
-  if(recoveryError)connectionNote(recoveryError);
-  if(result)$('yt-persistent').scrollIntoView({block:'start'});
+  await refreshSavedChannel(result, pending);
+  if (recoveryError) connectionNote(recoveryError);
+  if (result) $('yt-persistent').scrollIntoView({ block: 'start' });
   updateAutomaticPanel();
 }
-$('yt-save-channel').onclick=async()=>{
-  const button=$('yt-save-channel');
-  button.disabled=true;
-  recoveryReceipt=null;
-  $('yt-recover').hidden=true;
-  $('yt-handoff').hidden=true;
-  $('yt-code-fallback').hidden=true;
-  $('yt-code-value').value='';
-  pendingGoogle=null;
-  try{
-    const {url,proof}=await serverRequest({action:'connect'});
-    pendingGoogle={url,proof,expires:Date.now()+600000};
+
+$('yt-save-channel').onclick = async () => {
+  const button = $('yt-save-channel');
+  button.disabled = true;
+  recoveryReceipt = null;
+  $('yt-recover').hidden = true;
+  $('yt-handoff').hidden = true;
+  $('yt-code-fallback').hidden = true;
+  $('yt-code-value').value = '';
+  pendingGoogle = null;
+  try {
+    const { url, proof } = await serverRequest({ action: 'connect' });
+    pendingGoogle = { url, proof, expires: Date.now() + 600000 };
     connectionNote();
-    $('yt-handoff').hidden=false;
-  }catch(e){connectionNote(e.message)}
-  finally{button.disabled=false}
+    $('yt-handoff').hidden = false;
+  } catch (e) { connectionNote(e.message); }
+  finally { button.disabled = false; }
 };
-$('yt-copy-recovery').onclick=async()=>{
-  if(!pendingGoogle||pendingGoogle.expires<=Date.now()){
-    connectionNote('This recovery code expired. Tap Connect for private uploads to get a new code.');
+
+$('yt-copy-recovery').onclick = async () => {
+  if (!pendingGoogle || pendingGoogle.expires <= Date.now()) {
+    connectionNote('This recovery code expired. Click Connect again.');
     return;
   }
-  const code=recoveryPrefix+pendingGoogle.proof;
-  try{
+  const code = recoveryPrefix + pendingGoogle.proof;
+  try {
     await navigator.clipboard.writeText(code);
-    connectionNote('Recovery code copied. Paste it only on this site if Google opens a different browser.',true);
-  }catch{
-    const field=$('yt-code-value');
-    field.value=code;
-    $('yt-code-fallback').hidden=false;
+    connectionNote('Recovery code copied. Paste it only on this site if Google opens another browser.', true);
+  } catch {
+    const field = $('yt-code-value');
+    field.value = code;
+    $('yt-code-fallback').hidden = false;
     field.focus();
     field.select();
     connectionNote('Copy the selected recovery code before continuing.');
   }
 };
-$('yt-google-continue').onclick=()=>{
-  if(!pendingGoogle||pendingGoogle.expires<=Date.now()){
-    connectionNote('This sign-in expired. Tap Connect for private uploads to start again.');
+
+$('yt-google-continue').onclick = async () => {
+  if (!pendingGoogle || pendingGoogle.expires <= Date.now()) {
+    connectionNote('This sign-in expired. Click Connect again.');
     return;
   }
-  if(!confirm('Continue to Google? Download any unsaved render before leaving this page.'))return;
-  const {url,proof,expires}=pendingGoogle;
-  const state=new URL(url).searchParams.get('state');
+  const { url, proof, expires } = pendingGoogle;
+  const state = new URL(url).searchParams.get('state');
   save();
-  try{
-    sessionStorage.setItem('yt-oauth-proof',proof);
-    sessionStorage.setItem('yt-consent-until',String(expires));
-  }catch{}
-  try{localStorage.setItem(oauthStorageKey,JSON.stringify({state,proof,expires}))}catch{}
+  try {
+    sessionStorage.setItem('yt-oauth-proof', proof);
+    sessionStorage.setItem('yt-consent-until', String(expires));
+  } catch {}
+  try { localStorage.setItem(oauthStorageKey, JSON.stringify({ state, proof, expires })); } catch {}
   location.assign(url);
 };
-$('yt-recover').onsubmit=async event=>{
+
+$('yt-recover').onsubmit = async event => {
   event.preventDefault();
-  const field=$('yt-recovery-code');
-  const code=field.value.trim();
-  if(!recoveryReceipt||!/^ytb1_[A-Za-z0-9_-]{100,1024}$/.test(code)){
+  const field = $('yt-recovery-code');
+  const code = field.value.trim();
+  if (!recoveryReceipt || !/^ytb1_[A-Za-z0-9_-]{100,1024}$/.test(code)) {
     connectionNote('Paste the recovery code copied from this site before Google sign-in.');
     return;
   }
-  const button=$('yt-complete-recovery');
-  button.disabled=true;
-  try{
-    const {outcome}=await serverRequest({action:'resume_oauth',proof:code.slice(recoveryPrefix.length),receipt:recoveryReceipt});
-    recoveryReceipt=null;
-    field.value='';
+  const button = $('yt-complete-recovery');
+  button.disabled = true;
+  try {
+    const { outcome } = await serverRequest({ action: 'resume_oauth', proof: code.slice(recoveryPrefix.length), receipt: recoveryReceipt });
+    recoveryReceipt = null;
+    field.value = '';
     await refreshSavedChannel(outcome);
-  }catch(error){connectionNote(error.message)}
-  finally{button.disabled=false}
+  } catch (error) { connectionNote(error.message); }
+  finally { button.disabled = false; }
 };
-$('yt-key').onclick=async()=>{
-  if(!confirm('Copy a private upload key for '+savedAccount.channel.title+'? Store it only in a trusted worker’s secret settings.'))return;
-  try{
-    const {key}=await serverRequest({action:'key',channelId:savedAccount.channel.id});
+
+$('yt-multi-key').onclick = async () => {
+  try {
+    const { key, channels } = await serverRequest({ action: 'multi_key' });
     await navigator.clipboard.writeText(key);
-    say('Private upload key copied. Keep it secret.');
-  }catch(e){say('Could not copy key. Check clipboard permissions and saved connection.')}
+    say('Copied multi-channel private upload key covering ' + channels.length + (channels.length === 1 ? ' channel.' : ' channels.'));
+  } catch (e) { say('Could not copy key: ' + e.message); }
 };
-$('yt-forget').onclick=async()=>{
-  if(!confirm('Revoke access for '+savedAccount.channel.title+' and invalidate its automation keys? Google may revoke related grants for this app.'))return;
-  try{
-    await serverRequest({action:'disconnect',channelId:savedAccount.channel.id});
-    try{localStorage.removeItem(savedChannelKey)}catch{}
-    accounts.delete(savedAccount.channel.id);
-    if(automaticPermission()?.channelId===savedAccount.channel.id){
-      try{removeAutomaticPermission()}catch{}
+
+$('yt-key').onclick = async () => {
+  const target = activeAccounts().find(a => a.saved) || savedAccount;
+  if (!target) return say('Select a saved channel first.');
+  try {
+    const { key } = await serverRequest({ action: 'key', channelId: target.channel.id });
+    await navigator.clipboard.writeText(key);
+    say('Copied private upload key for ' + target.channel.title + '. Keep it secret.');
+  } catch (e) { say('Could not copy key. ' + e.message); }
+};
+
+$('yt-forget').onclick = async () => {
+  const target = savedAccount || activeAccounts().find(a => a.saved);
+  if (!target) return;
+  const ok = await confirmAction({
+    title: 'Disconnect saved channel?',
+    body: 'Revoke access for ' + target.channel.title + ' and invalidate its automation keys? Other connected channels remain active.',
+    okLabel: 'Disconnect'
+  });
+  if (!ok) return;
+  try {
+    await serverRequest({ action: 'disconnect', channelId: target.channel.id });
+    accounts.delete(target.channel.id);
+    selectedChannelIds.delete(target.channel.id);
+    savedAccount = Array.from(accounts.values()).find(a => a.saved && !a.sessionMissing) || null;
+    credentials = savedAccount || activeAccounts()[0] || null;
+    if (!savedAccount) {
+      try { localStorage.removeItem(savedChannelKey); } catch {}
     }
-    if(credentials===savedAccount)credentials=null;
-    savedAccount=null;armed=null;updateArmed();serverPanel(null);showAccount();
-    connectionNote();say('Saved connection removed.');
-  }catch(e){say(e.message)}
+    showAccount();
+    say('Disconnected ' + target.channel.title + '.');
+  } catch (e) { say(e.message); }
 };
-function route(){
-  const [page,params]=location.hash.split('?');
-  $('youtube').hidden=page!=='#youtube';
-  if(hostedClient&&!connectionRestore&&(!$('youtube').hidden||automaticPermission())){
-    connectionRestore=$('youtube').hidden?refreshSavedChannel():restoreChannel();
+
+function route() {
+  const [page, params] = location.hash.split('?');
+  $('youtube').hidden = page !== '#youtube';
+  if (hostedClient && !connectionRestore && (!$('youtube').hidden || automaticPermission())) {
+    connectionRestore = $('youtube').hidden ? refreshSavedChannel() : restoreChannel();
   }
-  if($('youtube').hidden)return;
-  if(hostedClient||value('client'))loadGoogle().catch(()=>{});
-  const metadata=new URLSearchParams(params).get('metadata');
-  if(!metadata)return;
-  try{
-    if(metadata.length>12000)throw Error();
-    applyMeta(parseMetadata(metadata));say('Review the MCP-supplied metadata before uploading.');
-    history.replaceState(null,'','#youtube');
-  }catch{say('This metadata link is invalid. Import the metadata file instead.')}
+  if ($('youtube').hidden) return;
+  if (hostedClient || value('client')) loadGoogle().catch(() => {});
+  const metadata = new URLSearchParams(params).get('metadata');
+  if (!metadata) return;
+  try {
+    if (metadata.length > 12000) throw Error();
+    applyMeta(parseMetadata(metadata));
+    say('Review the MCP-supplied metadata before uploading.');
+    history.replaceState(null, '', '#youtube');
+  } catch { say('This metadata link is invalid. Import the metadata file instead.'); }
 }
-window.addEventListener('hashchange',route);
+window.addEventListener('hashchange', route);
 route();

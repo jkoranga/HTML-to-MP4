@@ -4,7 +4,7 @@ import { estimateCaptions, matchCaptions, scriptSrt, transcriptSrt } from './cap
 
 import { importLegacyRender, loadBatch, loadJob, loadLatestJob, removeCompletedJob, resetJob, saveBatch, saveJob } from './render-storage.mjs';
 
-const checkpointSeconds = 2;
+const checkpointSeconds = 8;
 const sampleRate = 48000;
 const resolutions = new Map([
   ['480', { width: 854, height: 480, bitrate: 2_000_000, avc: 'avc1.42001e', vp9: 'vp09.00.31.08', avc60: 'avc1.42001f', vp960: 'vp09.00.31.08' }],
@@ -147,9 +147,17 @@ const download = document.querySelector('#download');
 function studioBridge() {
   const requestFrame = window.requestAnimationFrame.bind(window);
   const cancelFrame = window.cancelAnimationFrame.bind(window);
+  const nativeSetTimeout = window.setTimeout.bind(window);
+  const nativeClearTimeout = window.clearTimeout.bind(window);
+  const nativeSetInterval = window.setInterval.bind(window);
+  const nativeClearInterval = window.clearInterval.bind(window);
   const pendingFrames = new Map();
+  const pendingTimers = new Map();
   let nextFrameId = 1;
+  let nextTimerId = 100000;
   let steppedFrames = false;
+  let virtualTimeMs = 0;
+
   window.requestAnimationFrame = (callback) => {
     const id = nextFrameId++;
     const nativeId = steppedFrames ? undefined : requestFrame((timestamp) => {
@@ -164,6 +172,30 @@ function studioBridge() {
     if (frame?.nativeId !== undefined) cancelFrame(frame.nativeId);
     pendingFrames.delete(id);
   };
+  window.setTimeout = (callback, delay = 0, ...args) => {
+    if (!steppedFrames) return nativeSetTimeout(callback, delay, ...args);
+    if (typeof callback !== 'function') return 0;
+    const id = nextTimerId++;
+    const ms = Math.max(0, Number(delay) || 0);
+    pendingTimers.set(id, { callback, args, nextAt: virtualTimeMs + ms, interval: 0 });
+    return id;
+  };
+  window.clearTimeout = (id) => {
+    if (pendingTimers.delete(id)) return;
+    nativeClearTimeout(id);
+  };
+  window.setInterval = (callback, delay = 0, ...args) => {
+    if (!steppedFrames) return nativeSetInterval(callback, delay, ...args);
+    if (typeof callback !== 'function') return 0;
+    const id = nextTimerId++;
+    const ms = Math.max(1, Number(delay) || 1);
+    pendingTimers.set(id, { callback, args, nextAt: virtualTimeMs + ms, interval: ms });
+    return id;
+  };
+  window.clearInterval = (id) => {
+    if (pendingTimers.delete(id)) return;
+    nativeClearInterval(id);
+  };
 
   function stepAnimation(fps) {
     steppedFrames = true;
@@ -175,18 +207,30 @@ function studioBridge() {
     const begin = clock();
     const wallBegin = wallClock();
     let next = 0;
+    virtualTimeMs = 0;
     return (time) => {
       const end = Math.round(time * fps);
       try {
-        while (next <= end && pendingFrames.size) {
+        while (next <= end && (pendingFrames.size || pendingTimers.size)) {
           const offset = next++ * 1000 / fps;
+          virtualTimeMs = offset;
           performance.now = () => begin + offset;
           Date.now = () => wallBegin + Math.round(offset);
+          for (const [id, timer] of [...pendingTimers.entries()]) {
+            if (!pendingTimers.has(id) || timer.nextAt > offset) continue;
+            if (timer.interval) timer.nextAt = offset + timer.interval;
+            else pendingTimers.delete(id);
+            try { timer.callback(...timer.args); } catch { /* ignore user timer errors */ }
+          }
           for (const id of [...pendingFrames.keys()]) {
             const pending = pendingFrames.get(id);
             if (!pending) continue;
             pendingFrames.delete(id);
             pending.callback(begin + offset);
+          }
+          if (!pendingFrames.size && pendingTimers.size) {
+            const earliest = Math.min(...Array.from(pendingTimers.values(), (t) => t.nextAt));
+            if (earliest > time * 1000) break;
           }
         }
       } finally {
@@ -342,9 +386,7 @@ function studioBridge() {
   const getContext = HTMLCanvasElement.prototype.getContext;
   HTMLCanvasElement.prototype.getContext = function (kind, options) {
     let context;
-    if ((this.id === 'docCanvas' || this.id === 'stage') && kind === '2d') {
-      context = getContext.call(this, kind, { ...options, willReadFrequently: true });
-    } else if (kind === 'webgl' || kind === 'webgl2' || kind === 'experimental-webgl') {
+    if (kind === 'webgl' || kind === 'webgl2' || kind === 'experimental-webgl') {
       context = getContext.call(this, kind, { ...options, preserveDrawingBuffer: true });
     } else {
       context = getContext.call(this, kind, options);
@@ -353,6 +395,190 @@ function studioBridge() {
     else if (kind.startsWith('webgl') || kind === 'experimental-webgl' || kind === 'webgpu') unavailableContexts.add(this);
     return context;
   };
+
+  function detectPageDuration() {
+    const exports = window.videoExport;
+    const contract = Array.isArray(exports) ? exports[0] : exports;
+    const declared = Number(contract?.duration ?? contract?.durationSeconds) ||
+      Number(contract?.durationMs) / 1000 ||
+      Number(document.body?.dataset?.duration) ||
+      Number(document.documentElement?.dataset?.duration) ||
+      Number(document.body?.dataset?.durationMs) / 1000 ||
+      (typeof TOTAL_DURATION === 'undefined' ? 0 : Number(TOTAL_DURATION)) ||
+      (typeof DURATION_SECONDS === 'undefined' ? 0 : Number(DURATION_SECONDS)) ||
+      (typeof DURATION === 'undefined' ? 0 : Number(DURATION)) ||
+      (typeof totalDuration === 'undefined' ? 0 : Number(totalDuration)) ||
+      (typeof durationSeconds === 'undefined' ? 0 : Number(durationSeconds)) ||
+      (typeof duration === 'undefined' || typeof duration !== 'number' ? 0 : duration);
+    if (Number.isFinite(declared) && declared > 0 && declared <= 600) return declared;
+    try {
+      const anims = document.getAnimations?.({ subtree: true }) || [];
+      let maxMs = 0;
+      for (const anim of anims) {
+        const end = anim.effect?.getComputedTiming?.().endTime;
+        if (Number.isFinite(end) && end > maxMs) maxMs = end;
+      }
+      if (maxMs >= 100 && maxMs <= 600000) return Math.round(maxMs / 100) / 10;
+    } catch { /* ignore */ }
+    return 0;
+  }
+
+  function hasRenderableDom() {
+    if (!document.body) return false;
+    if (document.body.innerText?.trim()) return true;
+    return Boolean(document.body.querySelector('svg, img, div, section, article, main, canvas, h1, h2, h3, p, span'));
+  }
+
+  function isStandaloneSvgDoc() {
+    const kids = Array.from(document.body?.children || []).filter((el) => !['SCRIPT', 'STYLE', 'META', 'LINK'].includes(el.tagName));
+    return kids.length === 1 && kids[0].tagName.toLowerCase() === 'svg' && !document.body.innerText?.trim();
+  }
+
+  const animatedCssProps = [
+    'transform', 'transform-origin', 'opacity', 'filter', 'clip-path', 'background-color', 'background-image',
+    'background-position', 'background-size', 'color', 'border-color', 'border-radius', 'box-shadow', 'text-shadow',
+    'width', 'height', 'min-width', 'max-width', 'left', 'top', 'right', 'bottom', 'margin-left', 'margin-top',
+    'padding-left', 'padding-top', 'font-size', 'letter-spacing', 'line-height', 'rotate', 'scale', 'translate',
+    'stroke-dashoffset', 'stroke-dasharray', 'stroke-opacity', 'fill', 'fill-opacity', 'stroke', 'visibility'
+  ];
+
+  function createDomRenderer(targetWidth, targetHeight, fps) {
+    document.documentElement.style.margin = '0';
+    document.documentElement.style.padding = '0';
+    document.body.style.margin = '0';
+    document.body.style.overflow = 'hidden';
+    document.documentElement.style.width = targetWidth + 'px';
+    document.documentElement.style.height = targetHeight + 'px';
+    document.body.style.width = targetWidth + 'px';
+    document.body.style.height = targetHeight + 'px';
+    const stepClock = stepAnimation(fps);
+    const svgs = Array.from(document.querySelectorAll('svg'));
+    for (const svg of svgs) {
+      try { svg.pauseAnimations?.(); } catch { /* not all SVGs support SMIL */ }
+    }
+    const standalone = isStandaloneSvgDoc() ? svgs[0] : null;
+    const serializer = new XMLSerializer();
+
+    function pauseAndSeek(time) {
+      stepClock(time);
+      const ms = time * 1000;
+      const animatedNodes = new Set();
+      try {
+        for (const anim of document.getAnimations({ subtree: true })) {
+          try {
+            anim.pause();
+            anim.currentTime = ms;
+            if (anim.effect?.target instanceof Element) animatedNodes.add(anim.effect.target);
+          } catch { /* ignore immutable animation */ }
+        }
+      } catch { /* ignore */ }
+      for (const svg of svgs) {
+        try { svg.setCurrentTime?.(time); } catch { /* ignore */ }
+      }
+      return animatedNodes;
+    }
+
+    function snapshotStyles() {
+      const css = [];
+      for (const sheet of document.styleSheets) {
+        try {
+          for (const rule of sheet.cssRules) css.push(rule.cssText);
+        } catch { /* cross-origin stylesheet */ }
+      }
+      return css.join('\n');
+    }
+
+    function buildClone(animatedNodes) {
+      const clone = document.body.cloneNode(true);
+      const liveList = Array.from(document.body.querySelectorAll('*'));
+      const cloneList = Array.from(clone.querySelectorAll('*'));
+      // Inline computed styles on animated elements so frozen WAAPI/CSS keyframe state renders statically.
+      const limit = Math.min(liveList.length, cloneList.length);
+      for (let i = 0; i < limit; i++) {
+        const live = liveList[i];
+        const copy = cloneList[i];
+        const tag = copy.tagName;
+        if (tag === 'SCRIPT' || tag === 'IFRAME' || tag === 'NOSCRIPT') {
+          copy.remove();
+          continue;
+        }
+        if (live instanceof HTMLCanvasElement) {
+          try {
+            const img = document.createElement('img');
+            img.src = live.toDataURL('image/png');
+            img.className = live.className;
+            img.setAttribute('style', live.getAttribute('style') || '');
+            img.style.width = (live.clientWidth || live.width) + 'px';
+            img.style.height = (live.clientHeight || live.height) + 'px';
+            copy.replaceWith(img);
+          } catch { /* ignore tainted canvas */ }
+          continue;
+        }
+        if (live instanceof HTMLInputElement || live instanceof HTMLTextAreaElement || live instanceof HTMLSelectElement) {
+          if (live instanceof HTMLTextAreaElement) copy.textContent = live.value;
+          else if (live instanceof HTMLInputElement) {
+            if (live.type === 'checkbox' || live.type === 'radio') {
+              if (live.checked) copy.setAttribute('checked', 'checked');
+              else copy.removeAttribute('checked');
+            } else copy.setAttribute('value', live.value);
+          }
+        }
+        if (animatedNodes.has(live)) {
+          const computed = getComputedStyle(live);
+          for (const prop of animatedCssProps) {
+            const val = computed.getPropertyValue(prop);
+            if (val) copy.style.setProperty(prop, val);
+          }
+          copy.style.setProperty('animation', 'none');
+          copy.style.setProperty('transition', 'none');
+        }
+      }
+      const bodyStyle = getComputedStyle(document.body);
+      const htmlStyle = getComputedStyle(document.documentElement);
+      const bg = bodyStyle.backgroundColor && bodyStyle.backgroundColor !== 'rgba(0, 0, 0, 0)'
+        ? bodyStyle.backgroundColor : htmlStyle.backgroundColor;
+      return { clone, bg };
+    }
+
+    async function drawDomFrame(time, ctx, width, height) {
+      const animatedNodes = pauseAndSeek(time);
+      let svgMarkup;
+      if (standalone) {
+        const clone = standalone.cloneNode(true);
+        clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+        clone.setAttribute('width', String(width));
+        clone.setAttribute('height', String(height));
+        svgMarkup = serializer.serializeToString(clone);
+      } else {
+        const { clone, bg } = buildClone(animatedNodes);
+        clone.setAttribute('xmlns', 'http://www.w3.org/1999/xhtml');
+        clone.style.margin = '0';
+        clone.style.width = targetWidth + 'px';
+        clone.style.height = targetHeight + 'px';
+        clone.style.overflow = 'hidden';
+        if (bg) clone.style.backgroundColor = bg;
+        const styles = snapshotStyles().replace(/\]\]>/g, ']]]]><![CDATA[>');
+        const bodyXml = serializer.serializeToString(clone);
+        svgMarkup = '<svg xmlns="http://www.w3.org/2000/svg" width="' + targetWidth + '" height="' + targetHeight + '">' +
+          '<style><![CDATA[' + styles + ']]></style>' +
+          '<foreignObject x="0" y="0" width="100%" height="100%">' + bodyXml + '</foreignObject></svg>';
+      }
+      const url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgMarkup);
+      const image = new Image();
+      image.width = targetWidth;
+      image.height = targetHeight;
+      await new Promise((resolve, reject) => {
+        image.onload = resolve;
+        image.onerror = () => reject(new Error('Could not rasterize this HTML frame. Remove external cross-origin assets or bundle them inline.'));
+        image.src = url;
+      });
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(image, 0, 0, width, height);
+    }
+
+    return drawDomFrame;
+  }
 
   function connect({ source, data, ports }) {
     if (source !== parent || data !== 'studio-export' || !ports[0]) return;
@@ -364,6 +590,7 @@ function studioBridge() {
     let captureContext;
     let jpegCanvas;
     let draw;
+    let drawDom;
     let duration;
     let selectedStore;
     let captionScenes;
@@ -378,14 +605,15 @@ function studioBridge() {
           for (const [sourceKey, element] of elements.entries()) {
             const native = element instanceof HTMLVideoElement;
             const timeline = native ? undefined : canvasTimeline(element, singleCanvas);
+            const rect = element.getBoundingClientRect();
             const base = {
               sourceKey,
               legacyIndex: legacy.indexOf(element),
               type: native ? 'video' : (timeline.isStudio ? 'studio' : 'canvas'),
               title: (element.dataset.exportVideo || element.getAttribute('aria-label') || element.title ||
                 (elements.length === 1 ? document.title : '')).trim().slice(0, 100),
-              width: Number(element.dataset.width) || element.width,
-              height: Number(element.dataset.height) || element.height
+              width: Number(element.dataset.width) || element.width || Math.round(rect.width) || 1280,
+              height: Number(element.dataset.height) || element.height || Math.round(rect.height) || 720
             };
             if (native) {
               videos.push({ ...base, files: await videoFiles(element) });
@@ -409,6 +637,24 @@ function studioBridge() {
                 type: variant.store ? 'studio' : base.type, width: element.width, height: element.height });
             }
           }
+          if (hasRenderableDom()) {
+            const pageDuration = detectPageDuration();
+            const isSvg = isStandaloneSvgDoc();
+            const rect = isSvg ? document.body.querySelector('svg').getBoundingClientRect() : null;
+            const w = Math.round(rect?.width) || 1280;
+            const h = Math.round(rect?.height) || 720;
+            videos.push({
+              sourceKey: -1,
+              legacyIndex: -1,
+              type: 'dom',
+              title: (document.title || (isSvg ? 'SVG animation' : 'Full HTML page (DOM / CSS)')).trim().slice(0, 100),
+              width: w,
+              height: h,
+              supported: true,
+              needsDuration: !pageDuration,
+              suggestedDuration: pageDuration || 5
+            });
+          }
           port.postMessage({ videos });
         } else if (data.type === 'source') {
           const video = elementFor(data);
@@ -416,6 +662,23 @@ function studioBridge() {
           port.postMessage({ files: await videoFiles(video) });
         } else if (data.type === 'setup') {
           await document.fonts.ready;
+          if (data.sourceType === 'dom') {
+            capture = new OffscreenCanvas(data.width, data.height);
+            captureContext = capture.getContext('2d', { alpha: false });
+            if (data.useJpeg) {
+              jpegCanvas = document.createElement('canvas');
+              jpegCanvas.width = capture.width;
+              jpegCanvas.height = capture.height;
+            }
+            const detected = detectPageDuration();
+            duration = Number(data.durationOverride) || detected || 5;
+            if (!Number.isFinite(duration) || duration <= 0 || duration > 600) {
+              throw new Error('Choose a duration between 0.1 and 600 seconds.');
+            }
+            drawDom = createDomRenderer(data.width, data.height, data.fps);
+            port.postMessage({ duration, scenes: [], pauses: [], mode: undefined });
+            return;
+          }
           stage = elementFor(data);
           if (stage instanceof HTMLCanvasElement && data.variantId !== undefined) {
             const variant = canvasVariants(stage).find(({ id }) => id === data.variantId);
@@ -438,7 +701,7 @@ function studioBridge() {
             captionState.captionsEnabled = data.captionsEnabled;
           }
           capture = new OffscreenCanvas(data.width, data.height);
-          captureContext = capture.getContext('2d', { alpha: false, willReadFrequently: true });
+          captureContext = capture.getContext('2d', { alpha: false });
           if (data.useJpeg) {
             jpegCanvas = document.createElement('canvas');
             jpegCanvas.width = capture.width;
@@ -536,12 +799,18 @@ function studioBridge() {
           };
           port.postMessage({ ready: true });
         } else if (data.type === 'frame') {
-          await draw(Math.min(data.time, duration));
-          const scale = Math.min(capture.width / stage.width, capture.height / stage.height);
-          const width = stage.width * scale;
-          const height = stage.height * scale;
-          captureContext.fillRect(0, 0, capture.width, capture.height);
-          captureContext.drawImage(stage, (capture.width - width) / 2, (capture.height - height) / 2, width, height);
+          if (drawDom) {
+            await drawDom(Math.min(data.time, duration), captureContext, capture.width, capture.height);
+          } else {
+            await draw(Math.min(data.time, duration));
+            const scale = Math.min(capture.width / stage.width, capture.height / stage.height);
+            const width = stage.width * scale;
+            const height = stage.height * scale;
+            const offsetX = (capture.width - width) / 2;
+            const offsetY = (capture.height - height) / 2;
+            if (offsetX > 0.5 || offsetY > 0.5) captureContext.fillRect(0, 0, capture.width, capture.height);
+            captureContext.drawImage(stage, offsetX, offsetY, width, height);
+          }
           if (!jpegCanvas) {
             const bitmap = capture.transferToImageBitmap();
             try {
@@ -557,7 +826,7 @@ function studioBridge() {
           } else {
             jpegCanvas.getContext('2d').drawImage(capture, 0, 0);
           }
-          port.postMessage({ image: jpegCanvas.toDataURL('image/jpeg', 0.94) });
+          port.postMessage({ image: jpegCanvas.toDataURL('image/jpeg', 0.92) });
         }
       } catch (error) {
         port.postMessage({ error: error.message });
@@ -614,9 +883,14 @@ function sourceRatio(video) {
 function updateSourceSelection() {
   const video = detectedVideos[sourceVideo.selectedIndex];
   const supported = Boolean(video?.supported);
-  durationInput.required = supported && Boolean(video.needsDuration);
-  durationInput.disabled = !durationInput.required;
-  durationSetting.hidden = durationInput.disabled;
+  const needsDuration = supported && Boolean(video.needsDuration);
+  const allowDurationEdit = needsDuration || (supported && video.type === 'dom');
+  durationInput.required = needsDuration;
+  durationInput.disabled = !allowDurationEdit;
+  durationSetting.hidden = !allowDurationEdit;
+  if (allowDurationEdit && !durationInput.value && video.suggestedDuration) {
+    durationInput.value = String(video.suggestedDuration);
+  }
   submit.hidden = !supported;
   submit.disabled = !supported;
   autoRatio.textContent = supported ? 'Auto · ' + sourceRatio(video) : 'Auto';
@@ -664,21 +938,22 @@ async function inspectSource(file, restored) {
     detectedVideos = videos;
     if (!videos.length) {
       detection.dataset.severity = 'error';
-      detection.textContent = '0 videos detected. Select HTML with embedded videos or a supported studio timeline.';
+      detection.textContent = '0 videos detected. Select HTML with embedded videos, a canvas animation, or renderable HTML/CSS content.';
       return;
     }
     const options = videos.map(({ type, title, supported }, index) => new Option(
-      'Video ' + (index + 1) + ' · ' + (title || (type === 'video' ? 'Embedded video' : 'Canvas animation')) +
+      'Video ' + (index + 1) + ' · ' + (title || (type === 'video' ? 'Embedded video' : type === 'dom' ? 'Full HTML page (DOM / CSS)' : 'Canvas animation')) +
+        (type === 'dom' ? ' · HTML/CSS' : '') +
         (supported ? '' : ' · Unsupported'), index
     ));
     sourceVideo.replaceChildren(...options);
     const restoredIndex = videos.findIndex((video) => restored?.sourceKey === undefined
       ? video.legacyIndex === restored?.sourceIndex
-      : video.sourceKey === restored.sourceKey && video.variantId === restored.variantId);
+      : video.sourceKey === restored.sourceKey && video.variantId === restored.variantId && video.type === (restored.sourceType || video.type));
     const firstSupported = videos.findIndex((video) => video.supported);
     sourceVideo.selectedIndex = restoredIndex >= 0 ? restoredIndex : Math.max(0, firstSupported);
     const supportedCount = videos.filter((video) => video.supported).length;
-    videoCount.textContent = videos.length + (videos.length === 1 ? ' video detected' : ' videos detected') +
+    videoCount.textContent = videos.length + (videos.length === 1 ? ' source detected' : ' sources detected') +
       (supportedCount === videos.length ? '' : ' · ' + supportedCount + ' supported');
     videoList.hidden = false;
     updateSourceSelection();
@@ -816,11 +1091,12 @@ async function selectCodec(Encoder, candidates, error) {
   throw new Error(error);
 }
 
-async function chooseVideo(output, fps, preferSoftware = false) {
+async function chooseVideo(output, fps, preferSoftware = false, speedPreset = 'balanced') {
   const { width, height, bitrate, avc, avc60, vp9, vp960 } = output;
+  const bitrateScale = (fps === 60 ? 1.4 : 1) * (speedPreset === 'fast' ? 0.85 : speedPreset === 'quality' ? 1.25 : 1);
   const config = {
-    width, height, framerate: fps, bitrate: Math.round(bitrate * (fps === 60 ? 1.4 : 1)),
-    latencyMode: 'quality',
+    width, height, framerate: fps, bitrate: Math.round(bitrate * bitrateScale),
+    latencyMode: speedPreset === 'fast' ? 'realtime' : 'quality',
     ...(preferSoftware ? { hardwareAcceleration: 'prefer-software' } : {})
   };
   const h264 = ['avc', { ...config, codec: fps === 60 ? avc60 : avc, avc: { format: 'avc' } }];
@@ -869,11 +1145,11 @@ async function renderVideo(job, narration, { width, height }, useJpeg, media) {
     report(media ? 'Reading embedded video…' : 'Loading the studio…');
     await studio.ready;
     signal.throwIfAborted();
-    const studioNarration = media || job.sourceType === 'canvas' ? undefined : narration;
+    const studioNarration = media || job.sourceType === 'canvas' || job.sourceType === 'dom' ? undefined : narration;
     if (studioNarration) report('Analyzing voice-over timing…');
     const legacyTiming = studioNarration && job.frameCount && !job.analysisRate;
     const needsRecognition = !job.frameCount && !job.speechPending;
-    const wantSrt = Boolean(job.voice && narration);
+    const wantSrt = Boolean(job.voice && narration && job.autoSrt !== false);
     const audioForAnalysis = studioNarration || (needsRecognition && wantSrt ? narration : undefined);
     let speech;
     if (audioForAnalysis && !legacyTiming) {
@@ -889,6 +1165,7 @@ async function renderVideo(job, narration, { width, height }, useJpeg, media) {
       : studioNarration ? [needsRecognition ? speech.samples.slice() : speech.samples] : [];
     const { duration, scenes, pauses, mode } = await studio.send({
       type: 'setup', width, height, fps, useJpeg, sourceIndex: job.sourceIndex, sourceKey: job.sourceKey,
+      sourceType: job.sourceType,
       variantId: job.variantId,
       durationOverride: job.durationOverride,
       voiceFile: job.voice, captionsEnabled: job.captionsEnabled,
@@ -955,6 +1232,7 @@ async function renderVideo(job, narration, { width, height }, useJpeg, media) {
     }
 
     const batchLength = checkpointSeconds * fps;
+    const queueLimit = job.speedPreset === 'fast' ? 32 : 24;
     let chunks = [];
     encoder = new VideoEncoder({
       output: (chunk, metadata) => chunks.push(copyChunk(chunk, metadata)),
@@ -983,7 +1261,7 @@ async function renderVideo(job, narration, { width, height }, useJpeg, media) {
           frame?.close();
           if (source instanceof ImageBitmap) source.close();
         }
-        if (encoder.encodeQueueSize > 16) {
+        if (encoder.encodeQueueSize > queueLimit) {
           report('Waiting for the video encoder…');
           await encoderStep(() => deadline(new Promise((resolve) => {
             encoder.addEventListener('dequeue', resolve, { once: true });
@@ -1030,6 +1308,7 @@ async function assemble(job, narration, { width, height }) {
   });
 
   report('Reading saved video frames…', 95);
+  let lastBatchReport = 0;
   for (let start = 0; start < frameCount; start += checkpointSeconds * fps) {
     signal.throwIfAborted();
     const batch = await loadBatch(job.id, start);
@@ -1037,7 +1316,10 @@ async function assemble(job, narration, { width, height }) {
     for (const { data, type, timestamp, duration, metadata } of batch.chunks) {
       muxer.addVideoChunkRaw(data, type, timestamp, duration, metadata);
     }
-    report('Reading saved video frames…', 95 + 2 * start / frameCount);
+    if (performance.now() - lastBatchReport >= 150) {
+      report('Reading saved video frames…', 95 + 2 * start / frameCount);
+      lastBatchReport = performance.now();
+    }
   }
 
   if (audio) {
@@ -1055,11 +1337,13 @@ async function assemble(job, narration, { width, height }) {
       output: (chunk, metadata) => muxer.addAudioChunk(chunk, metadata),
       error: (error) => { encoderError = error; }
     });
+    const audioBatchFrames = 4800;
+    let lastAudioReport = 0;
     try {
       encoder.configure(audio.config);
-      for (let offset = 0; offset < sound.length; offset += 960) {
+      for (let offset = 0; offset < sound.length; offset += audioBatchFrames) {
         signal.throwIfAborted();
-        const size = Math.min(960, sound.length - offset);
+        const size = Math.min(audioBatchFrames, sound.length - offset);
         const planes = new Float32Array(size * 2);
         planes.set(left.subarray(offset, offset + size));
         planes.set(right.subarray(offset, offset + size), size);
@@ -1069,10 +1353,15 @@ async function assemble(job, narration, { width, height }) {
         });
         try { encoder.encode(data); } finally { data.close(); }
         if (encoder.encodeQueueSize > 32) {
-          await deadline(encoder.flush(), 45, 'The audio encoder stopped responding.');
+          await deadline(new Promise((resolve) => {
+            encoder.addEventListener('dequeue', resolve, { once: true });
+          }), 45, 'The audio encoder stopped responding.');
         }
         if (encoderError) throw encoderError;
-        report('Encoding voice-over…', 97 + 2 * offset / sound.length);
+        if (performance.now() - lastAudioReport >= 150 || offset + size >= sound.length) {
+          report('Encoding voice-over…', 97 + 2 * offset / sound.length);
+          lastAudioReport = performance.now();
+        }
       }
       await deadline(encoder.flush(), 45, 'The audio encoder stopped responding.');
       if (encoderError) throw encoderError;
@@ -1182,8 +1471,8 @@ async function runJob(job) {
   savedPoint(job);
   report('Preparing ' + job.resolution + 'p · ' + job.fps + ' FPS export…');
   if (!globalThis.VideoEncoder) throw new Error('Open the converter in a current version of Chrome or Edge.');
-  if (!job.video || (!job.nextFrame && job.video.config.latencyMode !== 'quality')) {
-    job.video = await chooseVideo(output, job.fps, job.preferSoftware);
+  if (!job.video || (!job.nextFrame && job.speedPreset !== 'fast' && job.video.config.latencyMode !== 'quality')) {
+    job.video = await chooseVideo(output, job.fps, job.preferSoftware, job.speedPreset || 'balanced');
     await saveJob(job);
   }
   let narration;
@@ -1410,20 +1699,25 @@ sourceVideo.addEventListener('change', updateSourceSelection);
 
 form.addEventListener('submit', (event) => {
   event.preventDefault();
-  const { audio, language, resolution, fps, captions } = form.elements;
+  const { audio, language, resolution, fps, captions, speedPreset, autoSrt } = form.elements;
   const sourceIndex = sourceVideo.selectedIndex;
   const selected = detectedVideos[sourceIndex];
   if (!sourceFile || !selected?.supported) return;
+  const allowDuration = selected.needsDuration || selected.type === 'dom';
+  if (allowDuration && durationInput.value && !durationInput.reportValidity()) return;
   if (selected.needsDuration && !durationInput.reportValidity()) return;
+  const parsedDuration = allowDuration && durationInput.value ? durationInput.valueAsNumber : undefined;
   const job = {
     id: crypto.randomUUID(), html: sourceFile, voice: audio.files[0],
     sourceIndex, sourceKey: selected.sourceKey, sourceType: selected.type,
     variantId: selected.variantId,
-    durationOverride: selected.needsDuration ? durationInput.valueAsNumber : undefined,
+    durationOverride: parsedDuration,
     aspectRatio: aspectRatio.value === 'auto' ? sourceRatio(selected) : aspectRatio.value,
     aspectMode: aspectRatio.value,
     language: language.value, resolution: resolution.value, fps: Number(fps.value),
     captionsEnabled: captions.value === 'on',
+    speedPreset: speedPreset?.value || 'balanced',
+    autoSrt: autoSrt ? autoSrt.checked : true,
     nextFrame: 0
   };
   void withRenderLock(job.id, async (accept) => {
@@ -1465,9 +1759,9 @@ restart.addEventListener('click', () => {
   void withRenderLock(expected.id, async (accept) => {
     const current = await loadJob(expected.id);
     if (!current) throw new Error('This saved render is no longer available. Select your HTML to start a new render.');
-    const { id, html, voice, language, resolution, fps, captionsEnabled, sourceIndex, sourceKey, sourceType,
+    const { id, html, voice, language, resolution, fps, captionsEnabled, speedPreset, autoSrt, sourceIndex, sourceKey, sourceType,
       variantId, aspectRatio, aspectMode, durationOverride } = current;
-    const job = { id, html, voice, language, resolution, fps, captionsEnabled, sourceIndex, sourceKey, sourceType,
+    const job = { id, html, voice, language, resolution, fps, captionsEnabled, speedPreset, autoSrt, sourceIndex, sourceKey, sourceType,
       variantId, aspectRatio, aspectMode, durationOverride, nextFrame: 0 };
     await resetJob(job);
     accept(job);
@@ -1481,6 +1775,8 @@ async function showSavedProject(job) {
   form.elements.resolution.value = job.resolution;
   form.elements.fps.value = String(job.fps);
   form.elements.captions.value = job.captionsEnabled === false ? 'off' : 'on';
+  if (form.elements.speedPreset && job.speedPreset) form.elements.speedPreset.value = job.speedPreset;
+  if (form.elements.autoSrt) form.elements.autoSrt.checked = job.autoSrt !== false;
   aspectRatio.value = job.aspectMode ?? job.aspectRatio ?? 'auto';
   sourceInput.required = false;
   await inspectSource(job.html, job);

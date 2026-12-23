@@ -219,3 +219,61 @@ test('finish consent after the browser omits its sign-in cookie on return',async
   assert.match(cookie,/Secure; HttpOnly; SameSite=Lax/);
   assert.equal((await f.call(null,{cookie:cookie.split(';')[0]})).data.channel.id,f.id);
 });
+
+test('multi-channel browser session keeps all channels active, mints multi_key, and disconnects individually',async()=>{
+  const f=fixture();
+  const loginWithCookie=async(existingCookie)=>{
+    const auth=await f.call({action:'connect'},existingCookie?{cookie:existingCookie}:{});
+    const u=new URL(auth.data.url);
+    f.challenge=u.searchParams.get('code_challenge');
+    f.scopes=u.searchParams.get('scope');
+    const flowCookie=auth['Set-Cookie'].split(';')[0];
+    const cookieHeader=existingCookie?flowCookie+'; '+existingCookie:flowCookie;
+    const saved=await f.call(null,{cookie:cookieHeader},'/api/youtube?code=mock&state='+u.searchParams.get('state'));
+    assert.equal(saved.statusCode,303);
+    assert.match(saved.Location,/saved$/);
+    return saved['Set-Cookie'][1].split(';')[0];
+  };
+  f.id='channel-a';
+  const cookie1=await loginWithCookie();
+  f.id='channel-b';
+  const cookie2=await loginWithCookie(cookie1);
+  const browser={cookie:cookie2};
+  const status=(await f.call(null,browser)).data;
+  assert.deepEqual(status.channels.map(c=>c.id).sort(),['channel-a','channel-b']);
+
+  // Upload to both channels concurrently via the same browser cookie
+  f.id='channel-a';
+  const startA=(await f.call({action:'start',size:3,channelId:'channel-a',metadata,episodeId:'ep-a',contentHash:'1'.repeat(64)},browser)).data;
+  assert.ok(startA.session);
+  f.id='channel-b';
+  const startB=(await f.call({action:'start',size:3,channelId:'channel-b',metadata,episodeId:'ep-b',contentHash:'2'.repeat(64)},browser)).data;
+  assert.ok(startB.session);
+  f.id='channel-a';
+  const doneA=await f.call({action:'chunk',session:startA.session,offset:0,data:'YWJj'},browser);
+  f.id='channel-b';
+  const doneB=await f.call({action:'chunk',session:startB.session,offset:0,data:'YWJj'},browser);
+  assert.equal(doneA.statusCode,200);
+  assert.equal(doneB.statusCode,200);
+
+  // Multi-channel worker key covers both channels and enforces private-only
+  const multi=(await f.call({action:'multi_key'},browser)).data;
+  assert.deepEqual(multi.channels.map(c=>c.id).sort(),['channel-a','channel-b']);
+  const multiWorker={authorization:'Bearer '+multi.key};
+  assert.equal((await f.call(null,multiWorker)).data.channels.length,2);
+  const pubMeta=videoMetadata({title:'Blocked',description:'x',tags:'',hashtags:'',mode:'public',audience:'general'});
+  f.id='channel-a';
+  assert.equal((await f.call({action:'start',size:3,channelId:'channel-a',metadata:pubMeta,episodeId:'ep-pub',contentHash:'3'.repeat(64)},multiWorker)).statusCode,403);
+  f.id='channel-b';
+  const meta2=videoMetadata({title:'Impact Multi',description:'Test',tags:'one, two',hashtags:'#Test',mode:'private',audience:'general'});
+  f.expectedMetadata=meta2;
+  assert.equal((await f.call({action:'start',size:3,channelId:'channel-b',metadata:meta2,episodeId:'ep-mb',contentHash:'4'.repeat(64)},multiWorker)).statusCode,200);
+
+  // Disconnecting one channel keeps the second channel alive
+  const disc=await f.call({action:'disconnect',channelId:'channel-a'},browser);
+  assert.equal(disc.statusCode,200);
+  assert.deepEqual(disc.data.remaining,['channel-b']);
+  const afterCookie=disc['Set-Cookie'].split(';')[0];
+  assert.deepEqual((await f.call(null,{cookie:afterCookie})).data.channels.map(c=>c.id),['channel-b']);
+});
+

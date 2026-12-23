@@ -4,17 +4,32 @@ import { z } from 'zod';
 import { gzipSync } from 'node:zlib';
 
 const origin = 'https://html-to-mp4-pi.vercel.app';
+const allowedOrigins = [origin, 'https://chatgpt.com', 'https://chat.openai.com', 'https://claude.ai', 'https://claude.com'];
 const annotations = {readOnlyHint:true, destructiveHint:false, idempotentHint:true, openWorldHint:false};
 const reply = text => ({content:[{type:'text',text}]});
 
 export default async function handler(req,res) {
   res.setHeader('Cache-Control','no-store');
+  if (req.headers.origin && allowedOrigins.includes(req.headers.origin)) {
+    res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
+    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'content-type, mcp-session-id, mcp-protocol-version');
+    res.setHeader('Vary', 'Origin');
+  }
+  if (req.method === 'OPTIONS') {
+    if (req.headers.origin && !allowedOrigins.includes(req.headers.origin)) {
+      res.statusCode = 403;
+      return res.end('Origin not allowed');
+    }
+    res.statusCode = 204;
+    return res.end();
+  }
   if(req.method !== 'POST'){
-    res.setHeader('Allow','POST');
+    res.setHeader('Allow','POST, OPTIONS');
     res.statusCode=405;
     return res.end('Streamable HTTP MCP: use POST.');
   }
-  if(req.headers.origin && ![origin,'https://chatgpt.com','https://chat.openai.com'].includes(req.headers.origin)){
+  if(req.headers.origin && !allowedOrigins.includes(req.headers.origin)){
     res.statusCode=403;
     return res.end('Origin not allowed');
   }
