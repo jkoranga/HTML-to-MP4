@@ -29,6 +29,11 @@ let googleScript = null;
 let expiryTimer = null;
 let connectionRestore = null;
 
+let metadataBundle = null;
+let activeVariant = null;
+const bundleFiles = { short: null, long: null };
+const fileHashes = new WeakMap();
+
 const accounts = new Map();
 const selectedChannelIds = new Set();
 const autoQueue = [];
@@ -38,9 +43,12 @@ const download = $('download');
 const say = text => { $('yt-status').textContent = text; };
 
 async function sha256Blob(blob) {
+  if (fileHashes.has(blob)) return fileHashes.get(blob);
   const bytes = await blob.arrayBuffer();
   const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
+  const hex = [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('');
+  fileHashes.set(blob, hex);
+  return hex;
 }
 
 function episodeIdValid(id) {
@@ -242,7 +250,10 @@ function updateAutomaticPanel() {
 function modeChanged() {
   const mode = value('mode');
   const count = activeAccounts().length;
-  const suffix = count > 1 ? ' (' + count + ' channels)' : '';
+  const dual = activeVariant === 'both' && metadataBundle?.variants?.short && metadataBundle?.variants?.long;
+  const suffix = dual
+    ? ' Short + Long' + (count > 1 ? ' (' + count + ' channels)' : '')
+    : (count > 1 ? ' (' + count + ' channels)' : '');
   $('yt-schedule-field').hidden = mode !== 'scheduled';
   $('yt-publishAt').required = mode === 'scheduled';
   for (const id of ['yt-forget', 'yt-connect', 'yt-save-channel', 'yt-disconnect', 'yt-multi-key']) {
@@ -257,7 +268,7 @@ function modeChanged() {
   })[mode] + (mode === 'draft' ? '' : suffix);
   const hasReady = count > 0 || Boolean(credentials && !credentials.sessionMissing);
   $('yt-submit').disabled = busy || (mode !== 'draft' && !hasReady);
-  $('yt-arm').disabled = busy || mode === 'draft' || !hasReady;
+  $('yt-arm').disabled = busy || mode === 'draft' || !hasReady || dual;
   updateSetupSteps();
   updateAutomaticPanel();
   updateCharCounters();
@@ -526,10 +537,159 @@ $('yt-disconnect').onclick = () => {
   say('Temporary channels disconnected.');
 };
 
+function formatRenderInfo(variant) {
+  if (!variant) return '';
+  const parts = [];
+  if (variant.render?.file) parts.push('Expected: ' + variant.render.file);
+  if (variant.render?.video) parts.push(variant.render.video.split(' ')[0]);
+  if (variant.durationSec) parts.push(variant.durationSec.toFixed(1) + ' s');
+  if (variant.render?.size_bytes) parts.push((variant.render.size_bytes / 1048576).toFixed(1) + ' MiB');
+  if (variant.episodeId) parts.push('ID: ' + variant.episodeId);
+  if (variant.voice) parts.push('Voice: ' + variant.voice);
+  return parts.join(' · ');
+}
+
+function setMatchBadge(el, state, text) {
+  if (!el) return;
+  el.hidden = !text;
+  el.className = 'badge' + (state === 'ok' ? ' ok' : state === 'warn' ? ' warn' : state === 'err' ? ' err' : '');
+  el.textContent = text;
+}
+
+async function verifyFileAgainstVariant(fileObj, variant, badgeEl) {
+  if (!badgeEl) return;
+  if (!fileObj || !variant?.render) {
+    setMatchBadge(badgeEl, '', '');
+    if (fileObj && !variant) badgeEl.hidden = true;
+    return;
+  }
+  const expectedName = variant.render.file?.toLowerCase();
+  const expectedHash = variant.render.sha256?.toLowerCase();
+  if (expectedHash && fileObj.blob.size <= 260 * 1024 * 1024) {
+    setMatchBadge(badgeEl, '', 'Verifying…');
+    try {
+      const actual = await sha256Blob(fileObj.blob);
+      if (actual === expectedHash) return setMatchBadge(badgeEl, 'ok', 'SHA-256 verified ✓');
+      if (expectedName && fileObj.name.toLowerCase() === expectedName) return setMatchBadge(badgeEl, 'warn', 'Name match · hash differs');
+      return setMatchBadge(badgeEl, 'warn', 'Mismatch — expected ' + (variant.render.file || expectedHash.slice(0, 12)));
+    } catch {}
+  }
+  if (expectedName) {
+    if (fileObj.name.toLowerCase() === expectedName) return setMatchBadge(badgeEl, 'ok', 'Filename matched ✓');
+    return setMatchBadge(badgeEl, 'warn', 'Expected ' + variant.render.file);
+  }
+  setMatchBadge(badgeEl, '', '');
+}
+
+async function detectMatchingVariant(fileObj) {
+  if (!metadataBundle?.variants || !fileObj) return null;
+  const entries = Object.entries(metadataBundle.variants);
+  // First check exact filename match
+  for (const [kind, variant] of entries) {
+    if (variant.render?.file && fileObj.name.toLowerCase() === variant.render.file.toLowerCase()) return kind;
+  }
+  // Then check SHA-256 hash match
+  if (fileObj.blob.size <= 260 * 1024 * 1024) {
+    try {
+      const hash = await sha256Blob(fileObj.blob);
+      for (const [kind, variant] of entries) {
+        if (variant.render?.sha256 && hash === variant.render.sha256.toLowerCase()) return kind;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+function updateBundleUI() {
+  const panel = $('yt-bundle-panel');
+  const dualMedia = $('yt-dual-media');
+  const singleMedia = $('yt-single-media');
+  if (!metadataBundle) {
+    panel.hidden = true;
+    dualMedia.hidden = true;
+    singleMedia.hidden = false;
+    setMatchBadge($('yt-file-match'), '', '');
+    return;
+  }
+  panel.hidden = false;
+  const { variants, channelName, topic } = metadataBundle;
+  $('yt-bundle-topic').textContent = topic || 'Imported episode bundle';
+  $('yt-bundle-channel').textContent = [channelName, variants.short ? 'Short ready' : '', variants.long ? 'Long ready' : ''].filter(Boolean).join(' · ');
+
+  const hasShort = Boolean(variants.short);
+  const hasLong = Boolean(variants.long);
+  $('yt-tab-short').hidden = !hasShort;
+  $('yt-tab-long').hidden = !hasLong;
+  $('yt-tab-both').hidden = !(hasShort && hasLong);
+  $('yt-tab-short').setAttribute('aria-pressed', String(activeVariant === 'short'));
+  $('yt-tab-long').setAttribute('aria-pressed', String(activeVariant === 'long'));
+  $('yt-tab-both').setAttribute('aria-pressed', String(activeVariant === 'both'));
+
+  const isBoth = activeVariant === 'both' && hasShort && hasLong;
+  dualMedia.hidden = !isBoth;
+  singleMedia.hidden = isBoth;
+
+  if (isBoth) {
+    $('yt-bundle-render').textContent = 'Dual upload: Long uploads first, then Short automatically links to the Long video when auto-link is checked.';
+    const sInfo = bundleFiles.short ? bundleFiles.short.name + ' · ' + (bundleFiles.short.blob.size / 1048576).toFixed(1) + ' MiB' : formatRenderInfo(variants.short) || 'No Short MP4 selected.';
+    const lInfo = bundleFiles.long ? bundleFiles.long.name + ' · ' + (bundleFiles.long.blob.size / 1048576).toFixed(1) + ' MiB' : formatRenderInfo(variants.long) || 'No Long MP4 selected.';
+    $('yt-short-file-info').textContent = sInfo;
+    $('yt-long-file-info').textContent = lInfo;
+    if (bundleFiles.short) void verifyFileAgainstVariant(bundleFiles.short, variants.short, $('yt-short-match'));
+    else setMatchBadge($('yt-short-match'), '', 'Waiting');
+    if (bundleFiles.long) void verifyFileAgainstVariant(bundleFiles.long, variants.long, $('yt-long-match'));
+    else setMatchBadge($('yt-long-match'), '', 'Waiting');
+  } else {
+    const active = variants[activeVariant];
+    $('yt-bundle-render').textContent = formatRenderInfo(active);
+    void verifyFileAgainstVariant(selected, active, $('yt-file-match'));
+  }
+  modeChanged();
+}
+
+function selectBundleVariant(kind) {
+  if (!metadataBundle) return;
+  if (kind === 'both' && metadataBundle.variants.short && metadataBundle.variants.long) {
+    activeVariant = 'both';
+    // Show Long metadata in editor as default preview? Keep Short fields visible when editing single.
+    updateBundleUI();
+    say('Dual upload mode enabled. Drop both Short and Long MP4s to upload together.');
+    return;
+  }
+  const variant = metadataBundle.variants[kind];
+  if (!variant) return;
+  activeVariant = kind;
+  applyVariantFields(variant);
+  if (bundleFiles[kind]) {
+    selected = bundleFiles[kind];
+    $('yt-selected').textContent = selected.name + ' · ' + (selected.blob.size / 1048576).toFixed(1) + ' MB';
+  }
+  updateBundleUI();
+  say('Loaded ' + (kind === 'short' ? 'Short (9:16)' : 'Long (16:9)') + ' metadata. Review before uploading.');
+}
+
+function clearBundle() {
+  metadataBundle = null;
+  activeVariant = null;
+  bundleFiles.short = null;
+  bundleFiles.long = null;
+  updateBundleUI();
+  modeChanged();
+}
+
+for (const btn of [$('yt-tab-short'), $('yt-tab-long'), $('yt-tab-both')]) {
+  btn.onclick = () => selectBundleVariant(btn.dataset.variant);
+}
+$('yt-bundle-clear').onclick = clearBundle;
+
 function select(file, name) {
   if (!file || !file.size) throw Error('Choose a non-empty MP4.');
   selected = { blob: file, name };
   $('yt-selected').textContent = name + ' · ' + (file.size / 1048576).toFixed(1) + ' MB';
+  if (metadataBundle && activeVariant && activeVariant !== 'both') {
+    bundleFiles[activeVariant] = selected;
+    void verifyFileAgainstVariant(selected, metadataBundle.variants[activeVariant], $('yt-file-match'));
+  }
   updateSetupSteps();
 }
 
@@ -602,13 +762,54 @@ async function makeThumbnail(blob) {
   } finally { URL.revokeObjectURL(url); video.remove(); }
 }
 
-$('yt-file').onchange = event => {
+async function assignSlotFile(kind, file) {
+  if (!file || !/\.mp4$/i.test(file.name)) throw Error('Choose an MP4 file.');
+  const fileObj = { blob: file, name: file.name };
+  bundleFiles[kind] = fileObj;
+  updateBundleUI();
+  say('Loaded ' + (kind === 'short' ? 'Short' : 'Long') + ' MP4: ' + file.name);
+}
+
+$('yt-file-short').onchange = async e => {
+  try { if (e.target.files[0]) await assignSlotFile('short', e.target.files[0]); }
+  catch (err) { say(err.message); }
+};
+$('yt-file-long').onchange = async e => {
+  try { if (e.target.files[0]) await assignSlotFile('long', e.target.files[0]); }
+  catch (err) { say(err.message); }
+};
+
+$('yt-file').onchange = async event => {
   try {
-    const file = event.target.files[0];
-    if (file) {
-      if (!/\.mp4$/i.test(file.name)) throw Error('Choose an MP4 file.');
-      select(file, file.name);
+    const files = Array.from(event.target.files || []).filter(f => /\.mp4$/i.test(f.name));
+    if (!files.length) {
+      if (event.target.files?.length) throw Error('Choose an MP4 file.');
+      return;
     }
+    if (files.length >= 2 && metadataBundle?.variants?.short && metadataBundle?.variants?.long) {
+      for (const file of files) {
+        const obj = { blob: file, name: file.name };
+        const matched = await detectMatchingVariant(obj);
+        if (matched) bundleFiles[matched] = obj;
+        else if (!bundleFiles.short) bundleFiles.short = obj;
+        else if (!bundleFiles.long) bundleFiles.long = obj;
+      }
+      selectBundleVariant('both');
+      return;
+    }
+    const file = files[0];
+    const obj = { blob: file, name: file.name };
+    if (metadataBundle) {
+      const matched = await detectMatchingVariant(obj);
+      if (matched) {
+        bundleFiles[matched] = obj;
+        selected = obj;
+        $('yt-selected').textContent = file.name + ' · ' + (file.size / 1048576).toFixed(1) + ' MB';
+        selectBundleVariant(matched);
+        return;
+      }
+    }
+    select(file, file.name);
   } catch (error) { say(error.message); }
 };
 
@@ -650,7 +851,14 @@ function renderTitleChips(titles) {
   });
 }
 
-function applyMeta(data) {
+function setSelectIfOption(id, val) {
+  const el = $(id);
+  if (!el || val === undefined || val === null || val === '') return;
+  const str = String(val);
+  if (Array.from(el.options).some(opt => opt.value === str)) el.value = str;
+}
+
+function applyVariantFields(data) {
   const alt = $('yt-options');
   alt.replaceChildren(new Option('Choose a title', ''));
   const titles = (data.titles || []).filter(x => typeof x === 'string' && x.trim()).slice(0, 3);
@@ -661,10 +869,43 @@ function applyMeta(data) {
     if (Array.isArray(data[name])) $('yt-' + name).value = data[name].join(name === 'tags' ? ', ' : ' ');
     else if (typeof data[name] === 'string') $('yt-' + name).value = data[name];
   }
+  if (typeof data.episodeId === 'string') $('yt-episodeId').value = data.episodeId;
+  if (typeof data.relatedVideo === 'string') $('yt-relatedVideo').value = data.relatedVideo;
+  setSelectIfOption('yt-mode', data.mode);
+  setSelectIfOption('yt-audience', data.audience);
+  setSelectIfOption('yt-categoryId', data.categoryId);
+  setSelectIfOption('yt-defaultLanguage', data.defaultLanguage);
+  setSelectIfOption('yt-defaultAudioLanguage', data.defaultAudioLanguage);
+  if (typeof data.containsSyntheticMedia === 'boolean') {
+    setSelectIfOption('yt-containsSyntheticMedia', String(data.containsSyntheticMedia));
+  }
   save();
+  modeChanged();
   updateCharCounters();
   updateSetupSteps();
   settingsChanged();
+}
+
+async function applyMeta(data) {
+  if (data.bundle?.variants) {
+    metadataBundle = data.bundle;
+    let initial = data.bundle.defaultVariant;
+    if (selected) {
+      const matched = await detectMatchingVariant(selected);
+      if (matched) {
+        initial = matched;
+        bundleFiles[matched] = selected;
+      }
+    }
+    activeVariant = initial;
+    applyVariantFields(metadataBundle.variants[initial]);
+    updateBundleUI();
+    return;
+  }
+  metadataBundle = null;
+  activeVariant = null;
+  updateBundleUI();
+  applyVariantFields(data);
 }
 
 $('yt-options').onchange = () => {
@@ -679,8 +920,14 @@ $('yt-import').onchange = async event => {
   try {
     const file = event.target.files[0];
     if (file && file.size <= 32000) {
-      applyMeta(parseMetadata(await file.text()));
-      say('Metadata imported. Review the title and upload settings.');
+      const parsed = parseMetadata(await file.text());
+      await applyMeta(parsed);
+      if (parsed.bundle?.variants) {
+        const names = [parsed.bundle.variants.short ? 'Short (9:16)' : '', parsed.bundle.variants.long ? 'Long (16:9)' : ''].filter(Boolean).join(' + ');
+        say('Episode bundle imported (' + names + '). Switch formats above or choose "Upload both".');
+      } else {
+        say('Metadata imported. Review the title and upload settings.');
+      }
     } else if (file) say('Use a metadata file of 32 KB or less.');
   } catch (error) { say('Could not import metadata. ' + error.message); }
 };
@@ -949,6 +1196,226 @@ async function sendMultiple(source, metadata, targetAccounts, requestedEpisodeId
   }
 }
 
+async function sendDualBundle(targetAccounts, formSettings) {
+  if (busy) return;
+  if (!metadataBundle?.variants?.short || !metadataBundle?.variants?.long) {
+    return say('Load a metadata JSON containing both Short and Long entries.');
+  }
+  const shortFile = bundleFiles.short;
+  const longFile = bundleFiles.long;
+  if (!shortFile || !longFile) return say('Select both the Short MP4 and Long MP4 before uploading.');
+  const autoLink = Boolean($('yt-autolink-long')?.checked);
+  const longVar = metadataBundle.variants.long;
+  const shortVar = metadataBundle.variants.short;
+  const baseOpts = (variant, relatedOverride) => ({
+    title: variant.titles[0] || '',
+    description: variant.description || '',
+    hashtags: variant.hashtags || '',
+    tags: variant.tags || '',
+    mode: formSettings.mode,
+    publishAt: formSettings.publishAt,
+    audience: formSettings.audience,
+    categoryId: formSettings.categoryId,
+    defaultLanguage: variant.defaultLanguage || formSettings.defaultLanguage,
+    defaultAudioLanguage: variant.defaultAudioLanguage || formSettings.defaultAudioLanguage,
+    containsSyntheticMedia: variant.containsSyntheticMedia ?? formSettings.containsSyntheticMedia,
+    license: formSettings.license,
+    embeddable: formSettings.embeddable,
+    publicStatsViewable: formSettings.publicStatsViewable,
+    relatedVideo: relatedOverride || variant.relatedVideo || ''
+  });
+  // Validate both variants up front before starting any upload
+  const longMeta = videoMetadata(baseOpts(longVar));
+  const shortPreviewMeta = videoMetadata(baseOpts(shortVar));
+  const ok = await confirmAction({
+    title: 'Upload Long + Short to ' + targetAccounts.length + (targetAccounts.length === 1 ? ' channel?' : ' channels?'),
+    body: 'Long (16:9): ' + longFile.name + ' (' + megabytes(longFile.blob.size) + ')\n  ' + longMeta.snippet.title +
+      '\nShort (9:16): ' + shortFile.name + ' (' + megabytes(shortFile.blob.size) + ')\n  ' + shortPreviewMeta.snippet.title +
+      '\n\nChannels (' + targetAccounts.length + '): ' + targetAccounts.map(a => a.channel.title).join(', ') +
+      '\nVisibility: ' + longMeta.status.privacyStatus +
+      '\nAuto-link Long video in Short: ' + (autoLink ? 'Yes' : 'No'),
+    okLabel: 'Upload both (' + (targetAccounts.length * 2) + ' videos)'
+  });
+  if (!ok) return;
+
+  busy = true;
+  clearArmed();
+  latestReceipts.length = 0;
+  const startedAt = performance.now();
+  const panel = $('yt-transfer');
+  const heading = $('yt-transfer-title');
+  const badge = $('yt-transfer-badge');
+  const gauge = $('yt-progress');
+  const statusEl = $('yt-transfer-result');
+  const listEl = $('yt-transfer-list');
+  const closeBtn = $('yt-transfer-close');
+  const allReceiptsBtn = $('yt-receipts-all');
+  $('youtube-output').hidden = true;
+  $('youtube-receipt').hidden = true;
+  modeChanged();
+  panel.hidden = false;
+  panel.dataset.state = 'uploading';
+  closeBtn.hidden = true;
+  allReceiptsBtn.hidden = true;
+  statusEl.hidden = true;
+  listEl.replaceChildren();
+  heading.textContent = 'Uploading Long + Short bundle';
+  badge.className = 'badge';
+  badge.textContent = 'Running';
+  $('yt-transfer-video').textContent = (metadataBundle.topic || 'Episode bundle') + ' · ' + megabytes(longFile.blob.size + shortFile.blob.size) + ' per channel';
+  say('');
+
+  const jobCards = [];
+  const makeCard = (kind, account) => {
+    const card = document.createElement('div');
+    card.className = 'yt-job-card';
+    card.dataset.state = 'uploading';
+    const top = document.createElement('div');
+    top.className = 'yt-job-top';
+    const title = document.createElement('strong');
+    title.textContent = (kind === 'long' ? 'Long (16:9)' : 'Short (9:16)') + ' · ' + account.channel.title;
+    const pill = document.createElement('span');
+    pill.className = 'badge';
+    pill.textContent = kind === 'short' && autoLink ? 'Waiting for Long…' : 'Hashing…';
+    top.append(title, pill);
+    const bar = document.createElement('progress');
+    bar.max = 100; bar.value = 0;
+    const detail = document.createElement('small');
+    detail.textContent = 'Queued';
+    const actions = document.createElement('div');
+    actions.className = 'yt-job-actions';
+    actions.hidden = true;
+    card.append(top, bar, detail, actions);
+    listEl.append(card);
+    const job = { kind, account, card, pill, bar, detail, actions, percent: 0, done: false, ok: false, videoId: null };
+    jobCards.push(job);
+    return job;
+  };
+  const longJobs = targetAccounts.map(a => makeCard('long', a));
+  const shortJobs = targetAccounts.map(a => makeCard('short', a));
+  const totalBytes = (longFile.blob.size + shortFile.blob.size) * targetAccounts.length;
+  const updateOverall = () => {
+    const seconds = Math.max(0.01, (performance.now() - startedAt) / 1000);
+    const whole = Math.floor(seconds);
+    $('yt-elapsed').textContent = Math.floor(whole / 60) + ':' + String(whole % 60).padStart(2, '0') + ' elapsed';
+    const sent = jobCards.reduce((sum, j) => sum + (j.kind === 'long' ? longFile.blob.size : shortFile.blob.size) * (j.percent / 100), 0);
+    const pct = totalBytes ? (sent / totalBytes) * 100 : 0;
+    gauge.value = pct;
+    const speed = sent / 1048576 / seconds;
+    const doneCount = jobCards.filter(j => j.done).length;
+    $('yt-transfer-stats').textContent = Math.floor(pct) + '% · ' + megabytes(sent) + ' / ' + megabytes(totalBytes) +
+      (speed > 0.05 ? ' · ' + speed.toFixed(1) + ' MB/s' : '') +
+      ' · ' + doneCount + ' / ' + jobCards.length + ' finished';
+  };
+  updateOverall();
+  const clock = setInterval(updateOverall, 500);
+  panel.scrollIntoView({ block: 'nearest' });
+
+  const runOne = async (job, fileObj, variant, metadata, episodeFallback) => {
+    const { account, card, pill, bar, detail, actions } = job;
+    try {
+      pill.textContent = 'Checking duplicate…';
+      const contentHash = await sha256Blob(fileObj.blob);
+      const episodeId = (variant.episodeId || '').trim() || ('ep-' + contentHash.slice(0, 16));
+      const local = duplicateLocal(account.channel.id, episodeId, contentHash, metadata.snippet.title);
+      if (local) throw Object.assign(Error('Duplicate blocked: ' + (local.videoId || local.title)), { duplicate: true });
+      if (account.saved) {
+        const remote = await serverRequest({ action: 'check_duplicate', channelId: account.channel.id, episodeId, contentHash, metadata });
+        if (remote.duplicate) throw Object.assign(Error('Duplicate blocked: ' + remote.matches.map(m => m.videoId || m.title).join(', ')), { duplicate: true });
+      }
+      pill.textContent = 'Uploading…';
+      const onProgress = p => {
+        if (Number.isFinite(p)) {
+          job.percent = Math.min(100, Math.max(job.percent, p));
+          bar.value = job.percent;
+          detail.textContent = Math.floor(job.percent) + '% · ' + megabytes(fileObj.blob.size * job.percent / 100) + ' / ' + megabytes(fileObj.blob.size);
+        }
+      };
+      const options = { blob: fileObj.blob, metadata, onProgress, episodeId, contentHash };
+      const result = account.saved
+        ? await uploadPrivate({ ...options, channelId: account.channel.id })
+        : await uploadVideo({ ...options, token: account.token });
+      job.percent = 100; bar.value = 100; job.videoId = result.id; job.ok = true;
+      const receipt = { ...receiptFor(result, metadata, account, episodeId, contentHash, fileObj.blob.size), format: job.kind };
+      latestReceipts.push(receipt);
+      offerReceipt(receipt);
+      let extra = '';
+      if (job.kind === 'long' || !thumbnail) {
+        try {
+          const thumb = job.kind === 'long' && thumbnail ? thumbnail : await makeThumbnail(fileObj.blob);
+          if (thumb) {
+            if (account.saved) await uploadSavedThumbnail({ videoId: result.id, channelId: account.channel.id, blob: thumb });
+            else await uploadThumbnail({ token: account.token, videoId: result.id, blob: thumb });
+            extra += ' · Thumbnail set';
+          }
+        } catch (err) { extra += ' · Thumbnail failed: ' + err.message; }
+      }
+      const studioUrl = 'https://studio.youtube.com/video/' + encodeURIComponent(result.id) + '/edit';
+      card.dataset.state = 'success';
+      pill.className = 'badge ok';
+      pill.textContent = 'Uploaded';
+      detail.textContent = 'Video ID: ' + result.id + ' · ' + (result.status?.privacyStatus || metadata.status.privacyStatus) + extra +
+        (episodeFallback ? ' · Linked Long: ' + episodeFallback : '');
+      const openLink = document.createElement('a');
+      openLink.className = 'download'; openLink.href = studioUrl; openLink.target = '_blank'; openLink.rel = 'noopener'; openLink.textContent = 'Open in Studio';
+      const rcptUrl = URL.createObjectURL(new Blob([JSON.stringify(receipt, null, 2) + '\n'], { type: 'application/json' }));
+      const rcptLink = document.createElement('a');
+      rcptLink.className = 'download secondary'; rcptLink.href = rcptUrl; rcptLink.download = 'YouTube-Receipt-' + job.kind + '-' + account.channel.id + '.json'; rcptLink.textContent = 'Receipt JSON';
+      actions.append(openLink, rcptLink);
+      actions.hidden = false;
+    } catch (error) {
+      card.dataset.state = 'error';
+      pill.className = error.duplicate ? 'badge warn' : 'badge err';
+      pill.textContent = error.duplicate ? 'Duplicate' : 'Failed';
+      detail.textContent = error.message;
+    } finally { job.done = true; }
+  };
+
+  try {
+    const longByChannel = new Map();
+    if (autoLink) {
+      await Promise.allSettled(longJobs.map(async job => {
+        await runOne(job, longFile, longVar, longMeta, '');
+        if (job.videoId) longByChannel.set(job.account.channel.id, job.videoId);
+      }));
+      await Promise.allSettled(shortJobs.map(async job => {
+        const linked = longByChannel.get(job.account.channel.id) || '';
+        const meta = videoMetadata(baseOpts(shortVar, linked));
+        await runOne(job, shortFile, shortVar, meta, linked);
+      }));
+    } else {
+      await Promise.allSettled([
+        ...longJobs.map(job => runOne(job, longFile, longVar, longMeta, '')),
+        ...shortJobs.map(job => runOne(job, shortFile, shortVar, shortPreviewMeta, ''))
+      ]);
+    }
+    updateOverall();
+    const okCount = jobCards.filter(j => j.ok).length;
+    if (okCount === jobCards.length) {
+      panel.dataset.state = 'success';
+      heading.textContent = 'All ' + okCount + ' Short + Long uploads succeeded';
+      badge.className = 'badge ok'; badge.textContent = 'Complete';
+    } else if (okCount > 0) {
+      panel.dataset.state = 'uploading';
+      heading.textContent = okCount + ' of ' + jobCards.length + ' uploads succeeded';
+      badge.className = 'badge warn'; badge.textContent = 'Partial';
+    } else {
+      panel.dataset.state = 'error';
+      heading.textContent = 'Bundle upload failed';
+      badge.className = 'badge err'; badge.textContent = 'Error';
+    }
+    allReceiptsBtn.hidden = latestReceipts.length < 2;
+    statusEl.textContent = okCount + ' of ' + jobCards.length + ' videos confirmed.' +
+      (autoLink ? ' Shorts with linked Long videos also include a watch link in the description (set the Shorts Related video control manually in Studio).' : '');
+    statusEl.hidden = false;
+  } finally {
+    clearInterval(clock);
+    closeBtn.hidden = false;
+    busy = false;
+    modeChanged();
+  }
+}
+
 $('yt-form').onsubmit = async event => {
   event.preventDefault();
   save();
@@ -956,6 +1423,10 @@ $('yt-form').onsubmit = async event => {
     if (value('mode') === 'draft') { say('Draft saved on this device.'); return; }
     const settings = values();
     const targets = requireActiveAccounts();
+    if (activeVariant === 'both' && metadataBundle?.variants?.short && metadataBundle?.variants?.long) {
+      void sendDualBundle(targets, settings);
+      return;
+    }
     const metadata = videoMetadata(settings);
     if (!selected) throw Error('Choose an MP4 or use your latest render.');
     const ok = await confirmAction({

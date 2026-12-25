@@ -217,6 +217,17 @@
   .yt-title-chips { display: flex; flex-wrap: wrap; gap: .4rem; }
   .yt-chip { width: auto; min-height: 30px; padding: .25rem .6rem; font-size: .76rem; font-weight: 550; border-radius: 999px; background: var(--surface-2); color: inherit; border: 1px solid var(--border); }
   .yt-chip.active { background: var(--blue); color: #fff; border-color: var(--blue); }
+  .yt-bundle { display: grid; gap: .6rem; padding: .85rem; border: 1.5px solid var(--blue); border-radius: .7rem; background: var(--blue-soft); min-width: 0; }
+  .yt-bundle-head { display: flex; align-items: flex-start; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+  .yt-bundle-title { font-size: .9rem; font-weight: 700; color: inherit; }
+  .yt-bundle-tabs { display: flex; flex-wrap: wrap; gap: .4rem; }
+  .yt-bundle-tab { width: auto; min-height: 34px; padding: .3rem .75rem; font-size: .8rem; font-weight: 650; border-radius: .5rem; background: var(--surface); color: inherit; border: 1px solid var(--border); }
+  .yt-bundle-tab[aria-pressed="true"] { background: var(--blue); color: #fff; border-color: var(--blue); }
+  .yt-render-meta { font-size: .76rem; color: var(--muted); overflow-wrap: anywhere; }
+  .yt-dual-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
+  .yt-slot { display: grid; gap: .4rem; padding: .75rem; border: 1px solid var(--border); border-radius: .65rem; background: var(--surface-2); min-width: 0; }
+  .yt-slot-head { display: flex; align-items: center; justify-content: space-between; gap: .4rem; flex-wrap: wrap; }
+  @media (max-width: 720px) { .yt-dual-grid { grid-template-columns: 1fr; } }
   #yt-thumbnail-preview { display: block; width: 100%; max-width: 17rem; aspect-ratio: 16/9; object-fit: cover; border: 1px solid var(--border); border-radius: .55rem; background: #0b0f16; }
   #yt-upload-advanced { display: grid; gap: .8rem; border: 1px solid var(--border); border-radius: .7rem; padding: .85rem; background: var(--surface-2); }
   #yt-upload-advanced summary { cursor: pointer; font-weight: 650; }
@@ -468,15 +479,41 @@
       <!-- Card 2: Media & Thumbnail -->
       <section class="yt-card">
         <h3>2 · Video file &amp; thumbnail</h3>
-        <div class="yt-media-grid">
+        <div id="yt-dual-media" hidden style="display:grid;gap:.75rem">
+          <div class="yt-dual-grid">
+            <div class="yt-slot">
+              <div class="yt-slot-head">
+                <strong>Short (9:16) MP4</strong>
+                <span id="yt-short-match" class="badge">Waiting</span>
+              </div>
+              <label class="dropzone" style="padding:.6rem">Drop Short MP4
+                <input id="yt-file-short" type="file" accept=".mp4,video/mp4">
+              </label>
+              <small id="yt-short-file-info" class="yt-render-meta">No Short MP4 selected.</small>
+            </div>
+            <div class="yt-slot">
+              <div class="yt-slot-head">
+                <strong>Long (16:9) MP4</strong>
+                <span id="yt-long-match" class="badge">Waiting</span>
+              </div>
+              <label class="dropzone" style="padding:.6rem">Drop Long MP4
+                <input id="yt-file-long" type="file" accept=".mp4,video/mp4">
+              </label>
+              <small id="yt-long-file-info" class="yt-render-meta">No Long MP4 selected.</small>
+            </div>
+          </div>
+          <label class="check-row"><input type="checkbox" id="yt-autolink-long" checked> Auto-link uploaded Long video in Short’s description <small>(uploads Long first, then attaches its watch link to Short)</small></label>
+        </div>
+        <div class="yt-media-grid" id="yt-single-media">
           <div style="display:grid;gap:.55rem">
             <label class="dropzone">MP4 video file
-              <input id="yt-file" type="file" accept=".mp4,video/mp4">
-              <span class="dropzone-hint">Drop an MP4 here or browse your device</span>
+              <input id="yt-file" type="file" accept=".mp4,video/mp4" multiple>
+              <span class="dropzone-hint">Drop 1 MP4 (or both Short + Long MP4s together)</span>
             </label>
             <div class="upload-buttons">
               <button id="yt-render" type="button" class="secondary btn-sm" hidden>Use latest render</button>
               <small id="yt-selected">No MP4 selected yet.</small>
+              <span id="yt-file-match" class="badge" hidden></span>
             </div>
           </div>
           <div style="display:grid;gap:.55rem">
@@ -499,6 +536,21 @@
             <input id="yt-import" type="file" accept=".txt,.json,text/plain,application/json" hidden>
           </label>
         </div>
+        <section id="yt-bundle-panel" class="yt-bundle" hidden aria-label="Imported Short and Long episode bundle">
+          <div class="yt-bundle-head">
+            <div>
+              <div class="yt-bundle-title" id="yt-bundle-topic">Episode bundle loaded</div>
+              <small id="yt-bundle-channel"></small>
+            </div>
+            <button type="button" id="yt-bundle-clear" class="secondary btn-sm">Clear bundle</button>
+          </div>
+          <div class="yt-bundle-tabs" role="group" aria-label="Video format">
+            <button type="button" class="yt-bundle-tab" data-variant="short" id="yt-tab-short" aria-pressed="false" hidden>Short (9:16)</button>
+            <button type="button" class="yt-bundle-tab" data-variant="long" id="yt-tab-long" aria-pressed="false" hidden>Long (16:9)</button>
+            <button type="button" class="yt-bundle-tab" data-variant="both" id="yt-tab-both" aria-pressed="false" hidden>Upload both (Short + Long)</button>
+          </div>
+          <small id="yt-bundle-render" class="yt-render-meta"></small>
+        </section>
         <div id="yt-title-chips" class="yt-title-chips" hidden></div>
         <label hidden>Alternate titles<select id="yt-options"><option value="">Choose an imported title</option></select></label>
         <label>

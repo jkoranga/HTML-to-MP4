@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash,randomBytes} from 'node:crypto';
 import {youtubeHandler} from '../lib/youtube.mjs';
 import {uploadPrivate,uploadThumbnail} from '../web/private-upload.mjs';
-import {videoMetadata} from '../web/youtube-data.mjs';
+import {parseMetadata,videoMetadata} from '../web/youtube-data.mjs';
 
 const host='html-to-mp4-pi.vercel.app', origin='https://'+host;
 const metadata=videoMetadata({title:'Impact',mode:'private',audience:'general',description:'Test',hashtags:'#Test',tags:'one, two'});
@@ -276,4 +276,59 @@ test('multi-channel browser session keeps all channels active, mints multi_key, 
   const afterCookie=disc['Set-Cookie'].split(';')[0];
   assert.deepEqual((await f.call(null,{cookie:afterCookie})).data.channels.map(c=>c.id),['channel-b']);
 });
+
+test('parseMetadata supports dual Short/Long episode JSON bundles and Devanagari hashtags',()=>{
+  const bundleJson=JSON.stringify({
+    channelName:'Anant Akhyan (@AnantAkhyan)',
+    topic:'Lanka Dahan',
+    short:{
+      title:'हनुमान जी ने सोने की लंका क्यों जलाई? | Lanka Dahan #Shorts',
+      alternateTitles:['लंका जल गई, पर हनुमान जी की पूँछ क्यों नहीं जली? | Sundarkand','माता सीता की एक प्रार्थना | Anant Akhyan'],
+      duration_sec:57.27,
+      description:'लंका दहन केवल आग की नहीं, धर्म की रक्षा की कथा है।\n\n#AnantAkhyan #Shorts #हनुमान',
+      render:{file:'AnantAkhyan-Ep03-Short-9x16.mp4',size_bytes:30165580,duration_sec:57.27,video:'1080x1920 @ 30/1',sha256:'4'.repeat(64),episodeId:'ep-4444444444444444'}
+    },
+    long:{
+      title:'लंका दहन की संपूर्ण कथा | Sundarkand Explained in Hindi',
+      alternateTitles:['Lanka Dahan Complete Story'],
+      duration_sec:228.37,
+      description:'वाल्मीकि रामायण पर आधारित संपूर्ण व्याख्या।\n\nChapters:\n00:00 अशोक वाटिका\n\n#AnantAkhyan #HindiMythology',
+      render:{file:'AnantAkhyan-Ep03-Long-16x9.mp4',size_bytes:101437297,duration_sec:228.37,video:'1920x1080 @ 30/1',sha256:'6'.repeat(64),episodeId:'ep-6666666666666666'}
+    },
+    audience:'general',
+    visibility:'private',
+    syntheticMediaDisclosure:true
+  });
+  const parsed=parseMetadata(bundleJson);
+  assert.ok(parsed.bundle?.variants.short);
+  assert.ok(parsed.bundle?.variants.long);
+  assert.equal(parsed.bundle.channelName,'Anant Akhyan (@AnantAkhyan)');
+  assert.equal(parsed.bundle.variants.short.titles.length,3);
+  assert.equal(parsed.bundle.variants.short.episodeId,'ep-4444444444444444');
+  assert.equal(parsed.bundle.variants.short.mode,'private');
+  assert.equal(parsed.bundle.variants.short.audience,'general');
+  assert.equal(parsed.bundle.variants.short.containsSyntheticMedia,true);
+  assert.equal(parsed.bundle.variants.short.defaultLanguage,'hi');
+  assert.match(parsed.bundle.variants.short.hashtags,/#हनुमान/);
+  assert.doesNotMatch(parsed.bundle.variants.short.description,/#Shorts/);
+  assert.equal(parsed.bundle.variants.long.episodeId,'ep-6666666666666666');
+  assert.match(parsed.bundle.variants.long.description,/Chapters:/);
+
+  const shortMeta=videoMetadata({...parsed.bundle.variants.short,title:parsed.bundle.variants.short.titles[0]});
+  assert.equal(shortMeta.status.privacyStatus,'private');
+  assert.equal(shortMeta.status.containsSyntheticMedia,true);
+  assert.equal(shortMeta.snippet.defaultLanguage,'hi');
+  assert.match(shortMeta.snippet.description,/#हनुमान/);
+
+  const longMeta=videoMetadata({...parsed.bundle.variants.long,title:parsed.bundle.variants.long.titles[0],relatedVideo:'dQw4w9WgXcQ'});
+  assert.match(longMeta.snippet.description,/Related video: https:\/\/www\.youtube\.com\/watch\?v=dQw4w9WgXcQ/);
+
+  // Legacy flat JSON still works
+  const flat=parseMetadata(JSON.stringify({title:'Hello',description:'World\n\n#Tag',tags:'a, b'}));
+  assert.equal(flat.bundle,undefined);
+  assert.deepEqual(flat.titles,['Hello']);
+  assert.equal(flat.hashtags,'#Tag');
+  assert.equal(flat.tags,'a, b');
+});
+
 
