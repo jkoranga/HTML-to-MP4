@@ -531,10 +531,13 @@
       <section class="yt-card">
         <div class="panel-heading">
           <h3>3 · Video details &amp; publishing</h3>
-          <label class="btn-sm secondary" style="display:inline-flex;align-items:center;gap:.4rem;cursor:pointer;margin:0">
-            Import .txt / .json
-            <input id="yt-import" type="file" accept=".txt,.json,text/plain,application/json" hidden>
-          </label>
+          <div class="upload-buttons">
+            <label class="btn-sm secondary" style="display:inline-flex;align-items:center;gap:.4rem;cursor:pointer;margin:0">
+              Import .txt / .json
+              <input id="yt-import" type="file" accept=".txt,.json,text/plain,application/json" hidden>
+            </label>
+            <button type="button" id="yt-clear-meta" class="secondary btn-sm">Clear metadata</button>
+          </div>
         </div>
         <section id="yt-bundle-panel" class="yt-bundle" hidden aria-label="Imported Short and Long episode bundle">
           <div class="yt-bundle-head">

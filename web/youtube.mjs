@@ -612,8 +612,8 @@ function updateBundleUI() {
     return;
   }
   panel.hidden = false;
-  const { variants, channelName, topic } = metadataBundle;
-  $('yt-bundle-topic').textContent = topic || 'Imported episode bundle';
+  const { variants, channelName, topic, episode } = metadataBundle;
+  $('yt-bundle-topic').textContent = [episode, topic].filter(Boolean).join(' · ') || 'Imported episode bundle';
   $('yt-bundle-channel').textContent = [channelName, variants.short ? 'Short ready' : '', variants.long ? 'Long ready' : ''].filter(Boolean).join(' · ');
 
   const hasShort = Boolean(variants.short);
@@ -651,7 +651,6 @@ function selectBundleVariant(kind) {
   if (!metadataBundle) return;
   if (kind === 'both' && metadataBundle.variants.short && metadataBundle.variants.long) {
     activeVariant = 'both';
-    // Show Long metadata in editor as default preview? Keep Short fields visible when editing single.
     updateBundleUI();
     say('Dual upload mode enabled. Drop both Short and Long MP4s to upload together.');
     return;
@@ -668,19 +667,54 @@ function selectBundleVariant(kind) {
   say('Loaded ' + (kind === 'short' ? 'Short (9:16)' : 'Long (16:9)') + ' metadata. Review before uploading.');
 }
 
-function clearBundle() {
+function clearMetadataFields({ keepFiles = false, keepThumbnail = false } = {}) {
   metadataBundle = null;
   activeVariant = null;
-  bundleFiles.short = null;
-  bundleFiles.long = null;
+  if (!keepFiles) {
+    bundleFiles.short = null;
+    bundleFiles.long = null;
+    selected = null;
+    $('yt-selected').textContent = 'No MP4 selected yet.';
+    if ($('yt-file')) $('yt-file').value = '';
+    if ($('yt-file-short')) $('yt-file-short').value = '';
+    if ($('yt-file-long')) $('yt-file-long').value = '';
+  }
+  if (!keepThumbnail) {
+    if (thumbnailUrl) { URL.revokeObjectURL(thumbnailUrl); thumbnailUrl = null; }
+    thumbnail = null;
+    if ($('yt-thumbnail')) $('yt-thumbnail').value = '';
+    if ($('yt-thumbnail-preview')) { $('yt-thumbnail-preview').removeAttribute('src'); $('yt-thumbnail-preview').hidden = true; }
+    if ($('yt-thumbnail-selected')) $('yt-thumbnail-selected').textContent = 'No custom thumbnail selected.';
+  }
+  for (const name of ['title', 'description', 'hashtags', 'tags', 'episodeId', 'relatedVideo', 'publishAt']) {
+    if ($('yt-' + name)) $('yt-' + name).value = '';
+  }
+  if ($('yt-containsSyntheticMedia')) $('yt-containsSyntheticMedia').value = 'false';
+  if ($('yt-playlist')) $('yt-playlist').value = '';
+  if ($('yt-options')) $('yt-options').replaceChildren(new Option('Choose an imported title', ''));
+  renderTitleChips([]);
+  if ($('yt-import')) $('yt-import').value = '';
+  clearArmed();
   updateBundleUI();
+  save();
   modeChanged();
+  updateCharCounters();
+  updateSetupSteps();
+}
+
+function clearBundle() {
+  clearMetadataFields({ keepFiles: true, keepThumbnail: true });
+  say('Bundle and metadata cleared.');
 }
 
 for (const btn of [$('yt-tab-short'), $('yt-tab-long'), $('yt-tab-both')]) {
   btn.onclick = () => selectBundleVariant(btn.dataset.variant);
 }
 $('yt-bundle-clear').onclick = clearBundle;
+if ($('yt-clear-meta')) $('yt-clear-meta').onclick = () => {
+  clearMetadataFields({ keepFiles: true });
+  say('Metadata cleared. Ready for new details or file import.');
+};
 
 function select(file, name) {
   if (!file || !file.size) throw Error('Choose a non-empty MP4.');
@@ -822,7 +856,11 @@ async function latest() {
   } catch (error) { say(error.message); }
 }
 $('yt-render').onclick = latest;
-$('yt-from-render').onclick = () => void latest();
+$('yt-from-render').onclick = () => {
+  clearMetadataFields({ keepFiles: false, keepThumbnail: false });
+  void latest();
+  say('Loaded latest render with cleared metadata. Import a .txt/.json file or enter details.');
+};
 function renderVisibility() {
   $('yt-render').hidden = $('yt-from-render').hidden = download.hidden || !download.hasAttribute('href');
 }
@@ -864,13 +902,14 @@ function applyVariantFields(data) {
   const titles = (data.titles || []).filter(x => typeof x === 'string' && x.trim()).slice(0, 3);
   titles.forEach(title => alt.add(new Option(title, title)));
   renderTitleChips(titles);
-  if (titles.length) $('yt-title').value = titles[0].slice(0, 100);
+  $('yt-title').value = titles.length ? titles[0].slice(0, 100) : '';
   for (const name of ['description', 'hashtags', 'tags']) {
     if (Array.isArray(data[name])) $('yt-' + name).value = data[name].join(name === 'tags' ? ', ' : ' ');
     else if (typeof data[name] === 'string') $('yt-' + name).value = data[name];
+    else $('yt-' + name).value = '';
   }
-  if (typeof data.episodeId === 'string') $('yt-episodeId').value = data.episodeId;
-  if (typeof data.relatedVideo === 'string') $('yt-relatedVideo').value = data.relatedVideo;
+  $('yt-episodeId').value = typeof data.episodeId === 'string' ? data.episodeId : '';
+  $('yt-relatedVideo').value = typeof data.relatedVideo === 'string' ? data.relatedVideo : '';
   setSelectIfOption('yt-mode', data.mode);
   setSelectIfOption('yt-audience', data.audience);
   setSelectIfOption('yt-categoryId', data.categoryId);
@@ -878,6 +917,8 @@ function applyVariantFields(data) {
   setSelectIfOption('yt-defaultAudioLanguage', data.defaultAudioLanguage);
   if (typeof data.containsSyntheticMedia === 'boolean') {
     setSelectIfOption('yt-containsSyntheticMedia', String(data.containsSyntheticMedia));
+  } else {
+    setSelectIfOption('yt-containsSyntheticMedia', 'false');
   }
   save();
   modeChanged();
@@ -887,6 +928,7 @@ function applyVariantFields(data) {
 }
 
 async function applyMeta(data) {
+  clearMetadataFields({ keepFiles: true, keepThumbnail: true });
   if (data.bundle?.variants) {
     metadataBundle = data.bundle;
     let initial = data.bundle.defaultVariant;
@@ -902,9 +944,6 @@ async function applyMeta(data) {
     updateBundleUI();
     return;
   }
-  metadataBundle = null;
-  activeVariant = null;
-  updateBundleUI();
   applyVariantFields(data);
 }
 
@@ -917,19 +956,27 @@ $('yt-options').onchange = () => {
 };
 
 $('yt-import').onchange = async event => {
+  const input = event.target;
   try {
-    const file = event.target.files[0];
-    if (file && file.size <= 32000) {
-      const parsed = parseMetadata(await file.text());
-      await applyMeta(parsed);
-      if (parsed.bundle?.variants) {
-        const names = [parsed.bundle.variants.short ? 'Short (9:16)' : '', parsed.bundle.variants.long ? 'Long (16:9)' : ''].filter(Boolean).join(' + ');
-        say('Episode bundle imported (' + names + '). Switch formats above or choose "Upload both".');
-      } else {
-        say('Metadata imported. Review the title and upload settings.');
-      }
-    } else if (file) say('Use a metadata file of 32 KB or less.');
-  } catch (error) { say('Could not import metadata. ' + error.message); }
+    const file = input.files?.[0];
+    if (!file) return;
+    if (file.size > 32000) {
+      say('Use a metadata file of 32 KB or less.');
+      return;
+    }
+    const parsed = parseMetadata(await file.text());
+    await applyMeta(parsed);
+    if (parsed.bundle?.variants) {
+      const names = [parsed.bundle.variants.short ? 'Short (9:16)' : '', parsed.bundle.variants.long ? 'Long (16:9)' : ''].filter(Boolean).join(' + ');
+      say('Episode bundle imported (' + names + '). Old metadata cleared. Switch formats above or choose "Upload both".');
+    } else {
+      say('Metadata imported. Old metadata cleared — review title and upload settings.');
+    }
+  } catch (error) {
+    say('Could not import metadata. ' + error.message);
+  } finally {
+    input.value = '';
+  }
 };
 
 function updateArmed() { $('yt-cancel').hidden = !armed; }

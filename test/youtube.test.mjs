@@ -331,4 +331,61 @@ test('parseMetadata supports dual Short/Long episode JSON bundles and Devanagari
   assert.equal(flat.tags,'a, b');
 });
 
+test('parseMetadata supports short_9x16/long_16x9 schema, titles object map, nested compliance, and chapters',()=>{
+  const ep01=JSON.stringify({
+    channel:'@AnantAkhyan',
+    episode:'Ep01',
+    topic:'Krishna Leela — Govardhan Parvat Leela',
+    scriptural_source:'Srimad Bhagavatam Canto 10',
+    compliance:{visibility:'private',ai_synthetic_media_disclosure:true},
+    short_9x16:{
+      duration_seconds:58.6,
+      voice_engine:'Orus (hi-IN)',
+      titles:{
+        hindi:'7 साल के श्रीकृष्ण ने कैसे उठाया पूरा गोवर्धन पर्वत? | गोवर्धन लीला #shorts',
+        hinglish:'Jab 7 Saal Ke Krishna Ne Uthaya Govardhan Parvat! | Indra Ka Ahankar #shorts'
+      },
+      description:'अद्भुत गोवर्धन लीला।\n\n#KrishnaLeela #Shorts #HindiMythology',
+      hashtags:['#KrishnaLeela','#shorts','#SanatanDharma'],
+      tags:['Krishna Leela','Govardhan Leela']
+    },
+    long_16x9:{
+      duration_seconds:293.1,
+      voice_engine:'Charon (hi-IN)',
+      titles:{
+        hindi:'गोवर्धन लीला: जब 7 साल के श्रीकृष्ण ने तोड़ा देवराज इंद्र का अहंकार | संपूर्ण कथा | Anant Akhyan',
+        hinglish:'Govardhan Leela Explained | Srimad Bhagavatam'
+      },
+      chapters:[{timestamp:'0:00',title:'परिचय'},{timestamp:'0:17',title:'अध्याय 1'}],
+      description:'संपूर्ण गोवर्धन लीला।\n\n#GovardhanLeela #AnantAkhyan',
+      hashtags:['#GovardhanLeela','#Govinda'],
+      tags:['Govardhan Leela full story in Hindi']
+    }
+  });
+  const parsed=parseMetadata(ep01);
+  assert.ok(parsed.bundle?.variants.short);
+  assert.ok(parsed.bundle?.variants.long);
+  assert.equal(parsed.bundle.channelName,'@AnantAkhyan');
+  assert.equal(parsed.bundle.episode,'Ep01');
+  const s=parsed.bundle.variants.short;
+  const l=parsed.bundle.variants.long;
+  assert.equal(s.titles.length,2);
+  assert.equal(s.mode,'private');
+  assert.equal(s.containsSyntheticMedia,true);
+  assert.equal(s.defaultLanguage,'hi');
+  assert.equal(s.voice,'Orus (hi-IN)');
+  assert.equal(s.durationSec,58.6);
+  assert.equal(s.episodeId,'');
+  // Case-insensitive hashtag dedupe (#Shorts + #shorts -> one #Shorts)
+  assert.equal(s.hashtags.match(/#shorts/gi)?.length,1);
+  assert.match(s.hashtags,/#SanatanDharma/);
+  assert.equal(s.tags,'Krishna Leela, Govardhan Leela');
+  // Missing chapters appended automatically when not already in description
+  assert.match(l.description,/Chapters:\n0:00 परिचय\n0:17 अध्याय 1/);
+  assert.equal(l.episodeId,'');
+  // Unrecognized empty JSON throws clear error
+  assert.throws(()=>parseMetadata('{"foo":"bar"}'),/Unrecognized metadata JSON/);
+});
+
+
 
