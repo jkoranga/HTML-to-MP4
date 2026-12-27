@@ -387,5 +387,73 @@ test('parseMetadata supports short_9x16/long_16x9 schema, titles object map, nes
   assert.throws(()=>parseMetadata('{"foo":"bar"}'),/Unrecognized metadata JSON/);
 });
 
+test('direct upload (start_direct/confirm_direct), probe resume, and Blob-free chunk relay',async()=>{
+  const f=fixture();
+  const {browser,worker,channelId}=await f.login();
+
+  // Worker keys cannot call start_direct
+  const denied=await f.call({action:'start_direct',size:12,channelId,metadata,...episode},worker);
+  assert.equal(denied.statusCode,403);
+
+  // Confirm direct upload verifies video ownership via Google & saves receipt
+  const env={YOUTUBE_CLIENT_SECRET:'test-secret',YOUTUBE_ENCRYPTION_KEY:randomBytes(32).toString('hex'),BLOB_READ_WRITE_TOKEN:'test'};
+  const store=new Map();
+  let getCalls=0;
+  const storage={
+    async put(p,d){store.set(p,d)},
+    async get(p){getCalls++;return store.has(p)?{stream:new Response(store.get(p)).body}:null},
+    async del(p){store.delete(p)}
+  };
+  let challenge,scopes;
+  const request=async(url,opts)=>{
+    const u=new URL(url);
+    if(u.pathname==='/token'){
+      if(opts.body.has('code'))return Response.json({refresh_token:'r',access_token:'a',scope:scopes});
+      return Response.json({access_token:'new-a'});
+    }
+    if(u.pathname.endsWith('/channels'))return Response.json({items:[{id:'ch1',snippet:{title:'Ch 1'}}]});
+    if(u.pathname.endsWith('/videos')&&(!opts.method||opts.method==='GET'))
+      return Response.json({items:[{id:'vidDirect1',snippet:{channelId:'ch1'},status:{privacyStatus:'private'}}]});
+    if(opts.method==='POST')
+      return new Response('',{headers:{location:'https://www.googleapis.com/upload/youtube/v3/videos?upload_id=dir-1'}});
+    if(opts.headers['Content-Range']==='bytes */100')
+      return new Response(null,{status:308,headers:{Range:'bytes=0-49'}});
+    return new Response(null,{status:308,headers:{Range:'bytes=0-9'}});
+  };
+  const call=async(body,headers={},url='/api/youtube')=>{
+    const h=youtubeHandler({env,storage,request});
+    const res={getHeader(k){return this[k]},setHeader(k,v){this[k]=v},writeHead(c,x){this.statusCode=c;Object.assign(this,x)},end(s){if(s)this.data=JSON.parse(s)}};
+    await h({method:body?'POST':'GET',url,headers:{host,origin,'content-type':'application/json',...headers},body},res);
+    return res;
+  };
+  const auth=await call({action:'connect'});
+  const au=new URL(auth.data.url);
+  challenge=au.searchParams.get('code_challenge');scopes=au.searchParams.get('scope');
+  const cb=await call(null,{cookie:auth['Set-Cookie'].split(';')[0]},'/api/youtube?code=ok&state='+au.searchParams.get('state'));
+  const br={cookie:cb['Set-Cookie'][1].split(';')[0]};
+
+  const dStart=await call({action:'start_direct',size:100,channelId:'ch1',metadata,...episode},br);
+  assert.equal(dStart.statusCode,200);
+  assert.equal(dStart.data.chunkSize,4*1024*1024);
+  assert.match(dStart.data.directUrl,/^https:\/\/www\.googleapis\.com\/upload\/youtube\/v3\/videos\?upload_id=dir-1$/);
+  assert.doesNotMatch(JSON.stringify(dStart.data),/new-a|test-secret|"r"/);
+  const confirmed=await call({action:'confirm_direct',channelId:'ch1',session:dStart.data.session,videoId:'vidDirect1'},br);
+  assert.equal(confirmed.statusCode,200);
+  assert.equal(confirmed.data.id,'vidDirect1');
+  assert.equal(confirmed.data.receiptSaved,true);
+
+  // Relay chunk & probe must NOT hit Blob storage at all!
+  const ep2={episodeId:'ep-relay-2',contentHash:'b'.repeat(64)};
+  const meta2=videoMetadata({title:'Relay Fast',mode:'private',audience:'general',description:'d',hashtags:'',tags:''});
+  const rStart=await call({action:'start',size:100,channelId:'ch1',metadata:meta2,...ep2},br);
+  assert.equal(rStart.statusCode,200);
+  const readsBefore=getCalls;
+  const probed=await call({action:'probe',session:rStart.data.session},br);
+  assert.equal(probed.statusCode,200);
+  assert.equal(probed.data.next,50);
+  assert.equal(getCalls,readsBefore,'probe must skip Blob reads');
+});
+
+
 
 

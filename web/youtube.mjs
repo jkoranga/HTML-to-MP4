@@ -1016,6 +1016,73 @@ $('yt-receipts-all').onclick = () => {
 };
 
 // Simultaneous multi-channel uploader with per-channel progress cards
+const activeUploadKey = 'peeksembly-active-upload';
+const defaultPageTitle = document.title;
+let wakeLock = null;
+
+function readResumeSessions() {
+  try {
+    const map = JSON.parse(localStorage.getItem(activeUploadKey) || '{}');
+    return map && typeof map === 'object' ? map : {};
+  } catch { return {}; }
+}
+function saveResumeSession(channelId, contentHash, sessionData) {
+  try {
+    const map = readResumeSessions();
+    const k = channelId + ':' + contentHash;
+    if (!sessionData) delete map[k];
+    else map[k] = { ...sessionData, updatedAt: Date.now() };
+    // Prune entries older than 50 minutes (YouTube session TTL is 55m)
+    const cutoff = Date.now() - 50 * 60 * 1000;
+    for (const [id, entry] of Object.entries(map)) {
+      if (!entry?.updatedAt || entry.updatedAt < cutoff) delete map[id];
+    }
+    localStorage.setItem(activeUploadKey, JSON.stringify(map));
+  } catch {}
+}
+function getResumeSession(channelId, contentHash) {
+  const map = readResumeSessions();
+  const entry = map[channelId + ':' + contentHash];
+  if (!entry || !entry.directUrl || !entry.session) return null;
+  if (Date.now() - (entry.updatedAt || 0) > 50 * 60 * 1000) return null;
+  return entry;
+}
+
+async function acquireWakeLock() {
+  try {
+    if ('wakeLock' in navigator && document.visibilityState === 'visible' && !wakeLock) {
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeLock.addEventListener('release', () => { wakeLock = null; });
+    }
+  } catch {}
+}
+async function releaseWakeLock() {
+  try { if (wakeLock) await wakeLock.release(); } catch {}
+  wakeLock = null;
+}
+
+function formatEta(remainingBytes, bytesPerSec) {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 1024 || remainingBytes <= 0) return '';
+  const sec = Math.ceil(remainingBytes / bytesPerSec);
+  if (sec < 60) return '~' + sec + 's left';
+  return '~' + Math.floor(sec / 60) + 'm ' + String(sec % 60).padStart(2, '0') + 's left';
+}
+
+function formatSpeed(bytesPerSec) {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '';
+  if (bytesPerSec >= 1048576) return (bytesPerSec / 1048576).toFixed(1) + ' MB/s';
+  return Math.round(bytesPerSec / 1024) + ' KB/s';
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (busy && document.visibilityState === 'visible') void acquireWakeLock();
+});
+window.addEventListener('beforeunload', event => {
+  if (!busy) return;
+  event.preventDefault();
+  event.returnValue = '';
+});
+
 async function sendMultiple(source, metadata, targetAccounts, requestedEpisodeId = '') {
   if (busy) return;
   if (!targetAccounts.length) return say('Select at least one YouTube channel.');
@@ -1024,6 +1091,7 @@ async function sendMultiple(source, metadata, targetAccounts, requestedEpisodeId
   busy = true;
   clearArmed();
   latestReceipts.length = 0;
+  void acquireWakeLock();
 
   const startedAt = performance.now();
   const panel = $('yt-transfer');
@@ -1051,7 +1119,7 @@ async function sendMultiple(source, metadata, targetAccounts, requestedEpisodeId
     ? 'Uploading to ' + targetAccounts.length + ' channels simultaneously'
     : 'Uploading to YouTube';
   badge.className = 'badge';
-  badge.textContent = 'Running';
+  badge.textContent = 'Starting…';
   $('yt-transfer-video').textContent = metadata.snippet.title + ' · ' + megabytes(source.blob.size);
   say('');
 
@@ -1081,26 +1149,47 @@ async function sendMultiple(source, metadata, targetAccounts, requestedEpisodeId
 
     card.append(top, bar, detail, actions);
     listEl.append(card);
-    return { account, card, pill, bar, detail, actions, percent: 0, done: false, ok: false };
+    return { account, card, pill, bar, detail, actions, percent: 0, loaded: 0, done: false, ok: false, mode: '' };
   });
+
+  const totalBytesAll = source.blob.size * jobStates.length;
+  const speedSamples = [];
+  const recordSpeed = bytesLoaded => {
+    const now = performance.now();
+    speedSamples.push({ t: now, b: bytesLoaded });
+    while (speedSamples.length > 2 && now - speedSamples[0].t > 5000) speedSamples.shift();
+    if (speedSamples.length < 2) return bytesLoaded / Math.max(0.5, (now - startedAt) / 1000);
+    const dt = (speedSamples.at(-1).t - speedSamples[0].t) / 1000;
+    const db = speedSamples.at(-1).b - speedSamples[0].b;
+    return dt > 0.2 && db >= 0 ? db / dt : bytesLoaded / Math.max(0.5, (now - startedAt) / 1000);
+  };
 
   const updateOverall = () => {
     const seconds = Math.max(0.01, (performance.now() - startedAt) / 1000);
     const whole = Math.floor(seconds);
     $('yt-elapsed').textContent = Math.floor(whole / 60) + ':' + String(whole % 60).padStart(2, '0') + ' elapsed';
-    const avg = jobStates.reduce((s, j) => s + j.percent, 0) / jobStates.length;
+    const sentBytes = jobStates.reduce((s, j) => s + (j.loaded || source.blob.size * (j.percent / 100)), 0);
+    const avg = totalBytesAll ? Math.min(100, (sentBytes / totalBytesAll) * 100) : 0;
     gauge.value = avg;
-    const totalBytes = source.blob.size * jobStates.length;
-    const sentBytes = totalBytes * (avg / 100);
-    const speed = sentBytes / 1048576 / seconds;
+    const bps = recordSpeed(sentBytes);
+    const speedTxt = formatSpeed(bps);
+    const etaTxt = formatEta(totalBytesAll - sentBytes, bps);
     const doneCount = jobStates.filter(j => j.done).length;
-    $('yt-transfer-stats').textContent =
-      Math.floor(avg) + '% · ' + megabytes(sentBytes) + ' / ' + megabytes(totalBytes) +
-      (speed > 0.05 ? ' · ' + speed.toFixed(1) + ' MB/s' : '') +
-      (jobStates.length > 1 ? ' · ' + doneCount + ' / ' + jobStates.length + ' finished' : '');
+    const modeLabel = jobStates.some(j => j.mode === 'direct') ? 'Direct' : (jobStates.some(j => j.mode === 'relay') ? 'Relay' : '');
+    if (modeLabel && doneCount < jobStates.length) badge.textContent = modeLabel;
+    $('yt-transfer-stats').textContent = [
+      avg.toFixed(avg >= 100 || avg === 0 ? 0 : 1) + '%',
+      megabytes(sentBytes) + ' / ' + megabytes(totalBytesAll),
+      speedTxt,
+      etaTxt,
+      jobStates.length > 1 ? doneCount + ' / ' + jobStates.length + ' finished' : ''
+    ].filter(Boolean).join(' · ');
+    if (doneCount < jobStates.length) {
+      document.title = Math.floor(avg) + '% · Uploading — ' + defaultPageTitle;
+    }
   };
   updateOverall();
-  const clock = setInterval(updateOverall, 500);
+  const clock = setInterval(updateOverall, 400);
   panel.scrollIntoView({ block: 'nearest' });
 
   try {
@@ -1113,40 +1202,65 @@ async function sendMultiple(source, metadata, targetAccounts, requestedEpisodeId
     }
     if (!episodeIdValid(baseEpisodeId)) throw Error('Episode ID must use letters, numbers, dots, dashes or underscores.');
 
-    // Auto-generate one shared thumbnail frame if no custom thumbnail was chosen
-    let sharedThumb = thumbnail;
-    if (!sharedThumb) {
-      try { sharedThumb = await makeThumbnail(source.blob); } catch {}
-    }
+    // Generate auto-thumbnail in parallel so it never delays upload start
+    const thumbPromise = thumbnail ? Promise.resolve(thumbnail) : makeThumbnail(source.blob).catch(() => null);
 
     await Promise.allSettled(jobStates.map(async job => {
       const { account, card, pill, bar, detail, actions } = job;
       try {
-        pill.textContent = 'Checking duplicate…';
-        const local = duplicateLocal(account.channel.id, baseEpisodeId, contentHash, metadata.snippet.title);
-        if (local) throw Object.assign(Error('Duplicate blocked: ' + (local.videoId || local.title)), { duplicate: true });
-        if (account.saved) {
-          const remote = await serverRequest({
-            action: 'check_duplicate', channelId: account.channel.id, episodeId: baseEpisodeId, contentHash, metadata
-          });
-          if (remote.duplicate) {
-            throw Object.assign(Error('Duplicate blocked: ' + remote.matches.map(m => m.videoId || m.title).join(', ')), { duplicate: true });
+        const resumeSession = account.saved ? getResumeSession(account.channel.id, contentHash) : null;
+        if (!resumeSession) {
+          pill.textContent = 'Checking duplicate…';
+          const local = duplicateLocal(account.channel.id, baseEpisodeId, contentHash, metadata.snippet.title);
+          if (local) throw Object.assign(Error('Duplicate blocked: ' + (local.videoId || local.title)), { duplicate: true });
+          if (account.saved) {
+            const remote = await serverRequest({
+              action: 'check_duplicate', channelId: account.channel.id, episodeId: baseEpisodeId, contentHash, metadata
+            });
+            if (remote.duplicate) {
+              throw Object.assign(Error('Duplicate blocked: ' + remote.matches.map(m => m.videoId || m.title).join(', ')), { duplicate: true });
+            }
           }
         }
-        pill.textContent = 'Uploading…';
-        detail.textContent = 'Sending MP4 as ' + metadata.status.privacyStatus + '…';
-        const onProgress = p => {
-          if (Number.isFinite(p)) {
-            job.percent = Math.min(100, Math.max(job.percent, p));
-            bar.value = job.percent;
-            detail.textContent = Math.floor(job.percent) + '% · ' + megabytes(source.blob.size * job.percent / 100) + ' / ' + megabytes(source.blob.size);
+        pill.textContent = resumeSession ? 'Resuming…' : 'Uploading…';
+        detail.textContent = resumeSession
+          ? 'Resuming interrupted upload directly with YouTube…'
+          : 'Starting upload as ' + metadata.status.privacyStatus + '…';
+
+        const jobStart = performance.now();
+        let lastUi = 0;
+        const onProgress = (p, info = {}) => {
+          if (!Number.isFinite(p)) return;
+          job.percent = Math.min(100, Math.max(job.percent, p));
+          if (Number.isFinite(info.loaded)) job.loaded = Math.max(job.loaded, info.loaded);
+          if (info.mode) job.mode = info.mode;
+          bar.value = job.percent;
+          const now = performance.now();
+          if (now - lastUi >= 150 || job.percent >= 100) {
+            lastUi = now;
+            const elapsedSec = Math.max(0.2, (now - jobStart) / 1000);
+            const curLoaded = job.loaded || source.blob.size * (job.percent / 100);
+            const curBps = curLoaded / elapsedSec;
+            const eta = formatEta(source.blob.size - curLoaded, curBps);
+            pill.textContent = (job.mode === 'direct' ? 'Direct · ' : job.mode === 'relay' ? 'Relay · ' : '') + Math.floor(job.percent) + '%';
+            detail.textContent = [
+              megabytes(curLoaded) + ' / ' + megabytes(source.blob.size),
+              formatSpeed(curBps),
+              eta
+            ].filter(Boolean).join(' · ');
           }
         };
-        const options = { blob: source.blob, metadata, onProgress, episodeId: baseEpisodeId, contentHash };
+        const options = {
+          blob: source.blob, metadata, onProgress, episodeId: baseEpisodeId, contentHash, resumeSession,
+          onSession: sess => { if (account.saved) saveResumeSession(account.channel.id, contentHash, sess); },
+          onStatus: msg => { detail.textContent = msg; }
+        };
         const result = account.saved
           ? await uploadPrivate({ ...options, channelId: account.channel.id })
           : await uploadVideo({ ...options, token: account.token });
+        if (account.saved) saveResumeSession(account.channel.id, contentHash, null);
         job.percent = 100;
+        job.loaded = source.blob.size;
         bar.value = 100;
         const receipt = receiptFor(result, metadata, account, baseEpisodeId, contentHash, source.blob.size);
         latestReceipts.push(receipt);
@@ -1159,6 +1273,7 @@ async function sendMultiple(source, metadata, targetAccounts, requestedEpisodeId
             extraNote += ' · Added to playlist';
           } catch (err) { extraNote += ' · Playlist failed: ' + err.message; }
         }
+        const sharedThumb = await thumbPromise;
         if (sharedThumb) {
           try {
             if (account.saved) await uploadSavedThumbnail({ videoId: result.id, channelId: account.channel.id, blob: sharedThumb });
@@ -1236,6 +1351,8 @@ async function sendMultiple(source, metadata, targetAccounts, requestedEpisodeId
     statusEl.hidden = false;
   } finally {
     clearInterval(clock);
+    document.title = defaultPageTitle;
+    void releaseWakeLock();
     closeBtn.hidden = false;
     busy = false;
     modeChanged();
@@ -1308,9 +1425,10 @@ async function sendDualBundle(targetAccounts, formSettings) {
   listEl.replaceChildren();
   heading.textContent = 'Uploading Long + Short bundle';
   badge.className = 'badge';
-  badge.textContent = 'Running';
+  badge.textContent = 'Starting…';
   $('yt-transfer-video').textContent = (metadataBundle.topic || 'Episode bundle') + ' · ' + megabytes(longFile.blob.size + shortFile.blob.size) + ' per channel';
   say('');
+  void acquireWakeLock();
 
   const jobCards = [];
   const makeCard = (kind, account) => {
@@ -1334,67 +1452,100 @@ async function sendDualBundle(targetAccounts, formSettings) {
     actions.hidden = true;
     card.append(top, bar, detail, actions);
     listEl.append(card);
-    const job = { kind, account, card, pill, bar, detail, actions, percent: 0, done: false, ok: false, videoId: null };
+    const job = { kind, account, card, pill, bar, detail, actions, percent: 0, loaded: 0, mode: '', done: false, ok: false, videoId: null };
     jobCards.push(job);
     return job;
   };
   const longJobs = targetAccounts.map(a => makeCard('long', a));
   const shortJobs = targetAccounts.map(a => makeCard('short', a));
   const totalBytes = (longFile.blob.size + shortFile.blob.size) * targetAccounts.length;
+  const speedSamples = [];
   const updateOverall = () => {
     const seconds = Math.max(0.01, (performance.now() - startedAt) / 1000);
     const whole = Math.floor(seconds);
     $('yt-elapsed').textContent = Math.floor(whole / 60) + ':' + String(whole % 60).padStart(2, '0') + ' elapsed';
-    const sent = jobCards.reduce((sum, j) => sum + (j.kind === 'long' ? longFile.blob.size : shortFile.blob.size) * (j.percent / 100), 0);
-    const pct = totalBytes ? (sent / totalBytes) * 100 : 0;
+    const sent = jobCards.reduce((sum, j) => sum + (j.loaded || (j.kind === 'long' ? longFile.blob.size : shortFile.blob.size) * (j.percent / 100)), 0);
+    const pct = totalBytes ? Math.min(100, (sent / totalBytes) * 100) : 0;
     gauge.value = pct;
-    const speed = sent / 1048576 / seconds;
+    const now = performance.now();
+    speedSamples.push({ t: now, b: sent });
+    while (speedSamples.length > 2 && now - speedSamples[0].t > 5000) speedSamples.shift();
+    const dt = speedSamples.length >= 2 ? (speedSamples.at(-1).t - speedSamples[0].t) / 1000 : 0;
+    const db = speedSamples.length >= 2 ? speedSamples.at(-1).b - speedSamples[0].b : 0;
+    const bps = dt > 0.2 && db >= 0 ? db / dt : sent / Math.max(0.5, seconds);
     const doneCount = jobCards.filter(j => j.done).length;
-    $('yt-transfer-stats').textContent = Math.floor(pct) + '% · ' + megabytes(sent) + ' / ' + megabytes(totalBytes) +
-      (speed > 0.05 ? ' · ' + speed.toFixed(1) + ' MB/s' : '') +
-      ' · ' + doneCount + ' / ' + jobCards.length + ' finished';
+    const modeLabel = jobCards.some(j => j.mode === 'direct') ? 'Direct' : (jobCards.some(j => j.mode === 'relay') ? 'Relay' : '');
+    if (modeLabel && doneCount < jobCards.length) badge.textContent = modeLabel;
+    $('yt-transfer-stats').textContent = [
+      pct.toFixed(pct >= 100 || pct === 0 ? 0 : 1) + '%',
+      megabytes(sent) + ' / ' + megabytes(totalBytes),
+      formatSpeed(bps),
+      formatEta(totalBytes - sent, bps),
+      doneCount + ' / ' + jobCards.length + ' finished'
+    ].filter(Boolean).join(' · ');
+    if (doneCount < jobCards.length) document.title = Math.floor(pct) + '% · Uploading — ' + defaultPageTitle;
   };
   updateOverall();
-  const clock = setInterval(updateOverall, 500);
+  const clock = setInterval(updateOverall, 400);
   panel.scrollIntoView({ block: 'nearest' });
 
   const runOne = async (job, fileObj, variant, metadata, episodeFallback) => {
     const { account, card, pill, bar, detail, actions } = job;
     try {
-      pill.textContent = 'Checking duplicate…';
       const contentHash = await sha256Blob(fileObj.blob);
       const episodeId = (variant.episodeId || '').trim() || ('ep-' + contentHash.slice(0, 16));
-      const local = duplicateLocal(account.channel.id, episodeId, contentHash, metadata.snippet.title);
-      if (local) throw Object.assign(Error('Duplicate blocked: ' + (local.videoId || local.title)), { duplicate: true });
-      if (account.saved) {
-        const remote = await serverRequest({ action: 'check_duplicate', channelId: account.channel.id, episodeId, contentHash, metadata });
-        if (remote.duplicate) throw Object.assign(Error('Duplicate blocked: ' + remote.matches.map(m => m.videoId || m.title).join(', ')), { duplicate: true });
+      const resumeSession = account.saved ? getResumeSession(account.channel.id, contentHash) : null;
+      if (!resumeSession) {
+        pill.textContent = 'Checking duplicate…';
+        const local = duplicateLocal(account.channel.id, episodeId, contentHash, metadata.snippet.title);
+        if (local) throw Object.assign(Error('Duplicate blocked: ' + (local.videoId || local.title)), { duplicate: true });
+        if (account.saved) {
+          const remote = await serverRequest({ action: 'check_duplicate', channelId: account.channel.id, episodeId, contentHash, metadata });
+          if (remote.duplicate) throw Object.assign(Error('Duplicate blocked: ' + remote.matches.map(m => m.videoId || m.title).join(', ')), { duplicate: true });
+        }
       }
-      pill.textContent = 'Uploading…';
-      const onProgress = p => {
-        if (Number.isFinite(p)) {
-          job.percent = Math.min(100, Math.max(job.percent, p));
-          bar.value = job.percent;
-          detail.textContent = Math.floor(job.percent) + '% · ' + megabytes(fileObj.blob.size * job.percent / 100) + ' / ' + megabytes(fileObj.blob.size);
+      pill.textContent = resumeSession ? 'Resuming…' : 'Uploading…';
+      const thumbPromise = (job.kind === 'long' && thumbnail)
+        ? Promise.resolve(thumbnail)
+        : (job.kind === 'long' || !thumbnail) ? makeThumbnail(fileObj.blob).catch(() => null) : Promise.resolve(null);
+      const jobStart = performance.now();
+      let lastUi = 0;
+      const onProgress = (p, info = {}) => {
+        if (!Number.isFinite(p)) return;
+        job.percent = Math.min(100, Math.max(job.percent, p));
+        if (Number.isFinite(info.loaded)) job.loaded = Math.max(job.loaded, info.loaded);
+        if (info.mode) job.mode = info.mode;
+        bar.value = job.percent;
+        const now = performance.now();
+        if (now - lastUi >= 150 || job.percent >= 100) {
+          lastUi = now;
+          const elapsedSec = Math.max(0.2, (now - jobStart) / 1000);
+          const curLoaded = job.loaded || fileObj.blob.size * (job.percent / 100);
+          const curBps = curLoaded / elapsedSec;
+          pill.textContent = (job.mode === 'direct' ? 'Direct · ' : job.mode === 'relay' ? 'Relay · ' : '') + Math.floor(job.percent) + '%';
+          detail.textContent = [megabytes(curLoaded) + ' / ' + megabytes(fileObj.blob.size), formatSpeed(curBps), formatEta(fileObj.blob.size - curLoaded, curBps)].filter(Boolean).join(' · ');
         }
       };
-      const options = { blob: fileObj.blob, metadata, onProgress, episodeId, contentHash };
+      const options = {
+        blob: fileObj.blob, metadata, onProgress, episodeId, contentHash, resumeSession,
+        onSession: sess => { if (account.saved) saveResumeSession(account.channel.id, contentHash, sess); },
+        onStatus: msg => { detail.textContent = msg; }
+      };
       const result = account.saved
         ? await uploadPrivate({ ...options, channelId: account.channel.id })
         : await uploadVideo({ ...options, token: account.token });
-      job.percent = 100; bar.value = 100; job.videoId = result.id; job.ok = true;
+      if (account.saved) saveResumeSession(account.channel.id, contentHash, null);
+      job.percent = 100; job.loaded = fileObj.blob.size; bar.value = 100; job.videoId = result.id; job.ok = true;
       const receipt = { ...receiptFor(result, metadata, account, episodeId, contentHash, fileObj.blob.size), format: job.kind };
       latestReceipts.push(receipt);
       offerReceipt(receipt);
       let extra = '';
-      if (job.kind === 'long' || !thumbnail) {
+      const thumb = await thumbPromise;
+      if (thumb) {
         try {
-          const thumb = job.kind === 'long' && thumbnail ? thumbnail : await makeThumbnail(fileObj.blob);
-          if (thumb) {
-            if (account.saved) await uploadSavedThumbnail({ videoId: result.id, channelId: account.channel.id, blob: thumb });
-            else await uploadThumbnail({ token: account.token, videoId: result.id, blob: thumb });
-            extra += ' · Thumbnail set';
-          }
+          if (account.saved) await uploadSavedThumbnail({ videoId: result.id, channelId: account.channel.id, blob: thumb });
+          else await uploadThumbnail({ token: account.token, videoId: result.id, blob: thumb });
+          extra += ' · Thumbnail set';
         } catch (err) { extra += ' · Thumbnail failed: ' + err.message; }
       }
       const studioUrl = 'https://studio.youtube.com/video/' + encodeURIComponent(result.id) + '/edit';
@@ -1457,6 +1608,8 @@ async function sendDualBundle(targetAccounts, formSettings) {
     statusEl.hidden = false;
   } finally {
     clearInterval(clock);
+    document.title = defaultPageTitle;
+    void releaseWakeLock();
     closeBtn.hidden = false;
     busy = false;
     modeChanged();
