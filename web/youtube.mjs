@@ -1810,7 +1810,7 @@ function sharedProof(flowId, tabProof) {
 async function refreshSavedChannel(result, pending = false) {
   let issue = Object.hasOwn(connectionNotes, result) ? connectionNotes[result] : null;
   try {
-    const status = await serverRequest();
+    const status = await serverRequest(null, undefined, 12000);
     const { ready, outcome, playlistsEnabled: playlistGrant } = status;
     const liveChannels = Array.isArray(status.channels) && status.channels.length
       ? status.channels
@@ -2018,6 +2018,12 @@ $('yt-forget').onclick = async () => {
 function route() {
   const [page, params] = location.hash.split('?');
   $('youtube').hidden = page !== '#youtube';
+  if (!hostedClient) {
+    $('yt-persistent').hidden = false;
+    $('yt-save-channel').hidden = true;
+    $('yt-owner').hidden = true;
+    $('yt-server-state').textContent = 'Connect using "Add temporary channel" below with your Google OAuth client ID (one-time server save is pinned to html-to-mp4-pi.vercel.app).';
+  }
   if (hostedClient && !connectionRestore && (!$('youtube').hidden || automaticPermission())) {
     connectionRestore = $('youtube').hidden ? refreshSavedChannel() : restoreChannel();
   }

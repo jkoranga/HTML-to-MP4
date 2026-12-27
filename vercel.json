@@ -3,8 +3,14 @@
   "outputDirectory": "web",
   "buildCommand": "npm run build",
   "functions": { "api/youtube.mjs": { "maxDuration": 60 } },
-  "headers": [{
-    "source": "/(.*)",
-    "headers": [{ "key": "X-Frame-Options", "value": "DENY" }]
-  }]
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [{ "key": "X-Frame-Options", "value": "DENY" }]
+    },
+    {
+      "source": "/(.*\\.(?:mjs|html))",
+      "headers": [{ "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }]
+    }
+  ]
 }
