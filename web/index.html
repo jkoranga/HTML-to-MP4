@@ -253,8 +253,41 @@
   #yt-status:empty { display: none; }
   #yt-status { font-size: .875rem; color: var(--muted); padding: .5rem .75rem; border-radius: .5rem; background: var(--surface-2); border: 1px solid var(--border); }
 
+  #yt-thumb-studio { display: grid; gap: .75rem; padding-top: .75rem; border-top: 1px solid var(--border); min-width: 0; }
+  .yt-thumb-top { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .85rem; align-items: start; }
+  .yt-thumb-controls { display: flex; flex-wrap: wrap; gap: .55rem .85rem; align-items: center; }
+  .yt-thumb-toggle { display: inline-flex; align-items: center; gap: .4rem; font-size: .84rem; font-weight: 600; cursor: pointer; user-select: none; margin: 0; }
+  .yt-thumb-toggle input { width: 1rem; height: 1rem; margin: 0; accent-color: var(--blue); }
+  #yt-thumbnail-preview { display: block; width: 100%; max-width: 17rem; aspect-ratio: 16/9; object-fit: cover; border: 1px solid var(--border); border-radius: .55rem; background: #0b0f16; cursor: zoom-in; }
+  #yt-thumbnail-preview:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+  #yt-thumb-status:empty { display: none; }
+  #yt-thumb-status { font-size: .82rem; color: var(--muted); }
+  #yt-thumb-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr)); gap: .65rem; min-width: 0; }
+  .yt-frame-card { display: grid; gap: .4rem; padding: .4rem; border: 1.5px solid var(--border); border-radius: .65rem; background: var(--surface-2); min-width: 0; }
+  .yt-frame-card.selected { border-color: var(--blue); background: var(--blue-soft); box-shadow: inset 0 0 0 1px var(--blue); }
+  .yt-frame-thumb { position: relative; display: block; width: 100%; padding: 0; border: 0; border-radius: .45rem; overflow: hidden; background: #0b0f16; cursor: zoom-in; aspect-ratio: 16/9; }
+  .yt-frame-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+  .yt-frame-time { position: absolute; bottom: .3rem; right: .3rem; padding: .12rem .4rem; border-radius: .3rem; background: rgba(11, 15, 22, .82); color: #fff; font-size: .72rem; font-weight: 700; font-variant-numeric: tabular-nums; pointer-events: none; }
+  .yt-frame-actions { display: flex; align-items: center; justify-content: space-between; gap: .35rem; }
+  .yt-frame-actions button { width: auto; min-height: 28px; padding: .2rem .55rem; font-size: .75rem; margin: 0; }
+  .yt-frame-label { font-size: .75rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+  #yt-image-lightbox { width: min(96vw, 72rem); height: min(92vh, 54rem); max-width: none; max-height: none; padding: 0; border: 1px solid rgba(255,255,255,.16); border-radius: .85rem; background: #0b0f16; color: #f1f5f9; overflow: hidden; }
+  #yt-image-lightbox[open] { display: grid; grid-template-rows: auto 1fr; }
+  #yt-image-lightbox::backdrop { background: rgba(3, 6, 12, .85); backdrop-filter: blur(4px); }
+  .yt-lightbox-bar { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; padding: .6rem .85rem; background: rgba(15, 23, 42, .92); border-bottom: 1px solid rgba(255,255,255,.12); }
+  #yt-lightbox-title { font-size: .9rem; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .yt-lightbox-tools { display: flex; align-items: center; gap: .35rem; flex-wrap: wrap; }
+  .yt-lightbox-tools button { width: auto; min-width: 34px; min-height: 32px; padding: .2rem .6rem; font-size: .8rem; font-weight: 650; background: #1e293b; color: #f8fafc; border: 1px solid rgba(255,255,255,.18); border-radius: .45rem; cursor: pointer; margin: 0; }
+  .yt-lightbox-tools button:hover { background: #334155; }
+  .yt-lightbox-tools #yt-lightbox-use { background: var(--blue); border-color: var(--blue); color: #fff; }
+  #yt-lightbox-zoom { min-width: 3.1rem; text-align: center; font-size: .8rem; font-variant-numeric: tabular-nums; color: #cbd5e1; }
+  #yt-lightbox-stage { position: relative; display: grid; place-items: center; overflow: hidden; width: 100%; height: 100%; touch-action: none; user-select: none; background: #05080f; cursor: zoom-in; }
+  #yt-lightbox-img { max-width: 100%; max-height: 100%; object-fit: contain; transform-origin: center center; transition: transform .06s linear; pointer-events: none; will-change: transform; }
   @media (max-width: 720px) {
-    fieldset, .yt-media-grid, .yt-fields-grid { grid-template-columns: 1fr; }
+    fieldset, .yt-media-grid, .yt-fields-grid, .yt-thumb-top { grid-template-columns: 1fr; }
+    #yt-thumb-gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    #yt-thumbnail-preview { max-width: 100%; }
+    #yt-image-lightbox { width: 100vw; height: 100dvh; border-radius: 0; border: 0; }
     .brand { position: relative; }
     #mobile-menu { display: grid; place-items: center; }
     .site-nav { display: none; position: absolute; top: calc(100% + .25rem); right: 0; z-index: 25; grid-template-columns: 1fr; padding: .4rem; min-width: 12rem; border: 1px solid var(--border); border-radius: .65rem; background: var(--surface); box-shadow: var(--shadow); }
@@ -504,26 +537,42 @@
           </div>
           <label class="check-row"><input type="checkbox" id="yt-autolink-long" checked> Auto-link uploaded Long video in Short’s description <small>(uploads Long first, then attaches its watch link to Short)</small></label>
         </div>
-        <div class="yt-media-grid" id="yt-single-media">
-          <div style="display:grid;gap:.55rem">
-            <label class="dropzone">MP4 video file
-              <input id="yt-file" type="file" accept=".mp4,video/mp4" multiple>
-              <span class="dropzone-hint">Drop 1 MP4 (or both Short + Long MP4s together)</span>
-            </label>
-            <div class="upload-buttons">
-              <button id="yt-render" type="button" class="secondary btn-sm" hidden>Use latest render</button>
-              <small id="yt-selected">No MP4 selected yet.</small>
-              <span id="yt-file-match" class="badge" hidden></span>
+        <div id="yt-single-media" style="display:grid;gap:.55rem">
+          <label class="dropzone">MP4 video file
+            <input id="yt-file" type="file" accept=".mp4,video/mp4" multiple>
+            <span class="dropzone-hint">Drop 1 MP4 (or both Short + Long MP4s together)</span>
+          </label>
+          <div class="upload-buttons">
+            <button id="yt-render" type="button" class="secondary btn-sm" hidden>Use latest render</button>
+            <small id="yt-selected">No MP4 selected yet.</small>
+            <span id="yt-file-match" class="badge" hidden></span>
+          </div>
+        </div>
+        <div id="yt-thumb-studio">
+          <div class="yt-thumb-top">
+            <div style="display:grid;gap:.55rem;min-width:0">
+              <label class="dropzone">Thumbnail image or HTML file (optional)
+                <input id="yt-thumbnail" type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png,.html,.htm,text/html">
+                <span class="dropzone-hint">JPG/PNG ≤ 2 MiB, or upload HTML to extract 1 frame every 10 seconds</span>
+              </label>
+              <div class="yt-thumb-controls">
+                <label class="yt-thumb-toggle"><input type="checkbox" id="yt-thumb-captions-off" checked> Captions off</label>
+                <label class="yt-thumb-toggle"><input type="checkbox" id="yt-thumb-text-off"> Other text off</label>
+              </div>
+              <div class="upload-buttons">
+                <button id="yt-thumb-extract-mp4" type="button" class="secondary btn-sm">Extract 10s frames from MP4</button>
+                <button id="yt-thumb-reextract" type="button" class="secondary btn-sm" hidden>Refresh HTML frames</button>
+                <button id="yt-thumb-stop" type="button" class="secondary btn-sm" hidden>Stop</button>
+                <button id="yt-thumb-clear" type="button" class="secondary btn-sm">Clear thumbnail</button>
+              </div>
+            </div>
+            <div style="display:grid;gap:.35rem;justify-items:start">
+              <img id="yt-thumbnail-preview" alt="Selected thumbnail preview (tap to zoom)" role="button" tabindex="0" title="Tap to open and zoom" hidden>
+              <small id="yt-thumbnail-selected">No custom thumbnail selected.</small>
             </div>
           </div>
-          <div style="display:grid;gap:.55rem">
-            <label class="dropzone">Thumbnail image (optional)
-              <input id="yt-thumbnail" type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png">
-              <span class="dropzone-hint">JPG/PNG up to 2 MiB · auto-generated from frame if blank</span>
-            </label>
-            <img id="yt-thumbnail-preview" alt="Thumbnail preview" hidden>
-            <small id="yt-thumbnail-selected">No custom thumbnail selected.</small>
-          </div>
+          <small id="yt-thumb-status" aria-live="polite"></small>
+          <div id="yt-thumb-gallery" aria-label="Extracted thumbnail frames"></div>
         </div>
       </section>
 
@@ -801,6 +850,22 @@
       <button type="submit" id="yt-confirm-ok">Confirm</button>
     </div>
   </form>
+</dialog>
+<dialog id="yt-image-lightbox" aria-labelledby="yt-lightbox-title">
+  <div class="yt-lightbox-bar">
+    <span id="yt-lightbox-title">Thumbnail preview</span>
+    <div class="yt-lightbox-tools">
+      <button type="button" id="yt-zoom-out" aria-label="Zoom out">−</button>
+      <span id="yt-lightbox-zoom">100%</span>
+      <button type="button" id="yt-zoom-in" aria-label="Zoom in">+</button>
+      <button type="button" id="yt-zoom-reset">Reset</button>
+      <button type="button" id="yt-lightbox-use" hidden>Use as thumbnail</button>
+      <button type="button" id="yt-lightbox-close" aria-label="Close preview">×</button>
+    </div>
+  </div>
+  <div id="yt-lightbox-stage">
+    <img id="yt-lightbox-img" alt="Zoomed thumbnail frame" draggable="false">
+  </div>
 </dialog>
 <dialog id="rename-dialog" aria-labelledby="rename-title">
   <form id="rename-form">

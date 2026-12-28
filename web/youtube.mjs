@@ -1,4 +1,5 @@
 import { serverRequest, uploadPrivate, uploadThumbnail as uploadSavedThumbnail } from './private-upload.mjs';
+import { createImageLightbox, extractHtmlThumbnails, extractVideoThumbnails, toYoutubeJpeg } from './thumbnail-studio.mjs';
 import { getChannel, parseMetadata, uploadThumbnail, uploadVideo, videoMetadata } from './youtube-data.mjs';
 
 const $ = id => document.getElementById(id);
@@ -24,6 +25,12 @@ let pendingGoogle = null;
 let recoveryReceipt = null;
 let thumbnail = null;
 let thumbnailUrl = null;
+let thumbHtmlSource = null;
+let thumbHtmlName = '';
+let thumbFrames = [];
+let thumbAbortController = null;
+let selectedFrameIndex = -1;
+const lightbox = $('yt-image-lightbox') ? createImageLightbox($('yt-image-lightbox')) : null;
 let playlistsEnabled = false;
 let googleScript = null;
 let expiryTimer = null;
@@ -680,11 +687,7 @@ function clearMetadataFields({ keepFiles = false, keepThumbnail = false } = {}) 
     if ($('yt-file-long')) $('yt-file-long').value = '';
   }
   if (!keepThumbnail) {
-    if (thumbnailUrl) { URL.revokeObjectURL(thumbnailUrl); thumbnailUrl = null; }
-    thumbnail = null;
-    if ($('yt-thumbnail')) $('yt-thumbnail').value = '';
-    if ($('yt-thumbnail-preview')) { $('yt-thumbnail-preview').removeAttribute('src'); $('yt-thumbnail-preview').hidden = true; }
-    if ($('yt-thumbnail-selected')) $('yt-thumbnail-selected').textContent = 'No custom thumbnail selected.';
+    clearThumbnailStudio({ clearHtml: true, clearSelected: true });
   }
   for (const name of ['title', 'description', 'hashtags', 'tags', 'episodeId', 'relatedVideo', 'publishAt']) {
     if ($('yt-' + name)) $('yt-' + name).value = '';
@@ -740,31 +743,306 @@ $('yt-load-playlists').onclick = async () => {
   } catch (error) { say(error.message); }
 };
 
-$('yt-thumbnail').onchange = event => {
-  try {
-    const file = event.target.files[0];
+function abortThumbExtraction() {
+  if (thumbAbortController) {
+    thumbAbortController.abort();
+    thumbAbortController = null;
+  }
+  if ($('yt-thumb-stop')) $('yt-thumb-stop').hidden = true;
+}
+
+function revokeThumbFrames() {
+  for (const frame of thumbFrames) {
+    if (frame?.url) URL.revokeObjectURL(frame.url);
+  }
+  thumbFrames = [];
+  selectedFrameIndex = -1;
+  if ($('yt-thumb-gallery')) $('yt-thumb-gallery').replaceChildren();
+}
+
+function setThumbStatus(text) {
+  if ($('yt-thumb-status')) $('yt-thumb-status').textContent = text || '';
+}
+
+function clearThumbnailStudio({ clearHtml = false, clearSelected = false } = {}) {
+  abortThumbExtraction();
+  revokeThumbFrames();
+  if (clearHtml) {
+    thumbHtmlSource = null;
+    thumbHtmlName = '';
+    if ($('yt-thumb-reextract')) $('yt-thumb-reextract').hidden = true;
+    setThumbStatus('');
+  }
+  if (clearSelected) {
     if (thumbnailUrl) { URL.revokeObjectURL(thumbnailUrl); thumbnailUrl = null; }
-    if (!file) {
-      thumbnail = null;
-      $('yt-thumbnail-selected').textContent = 'No custom thumbnail selected.';
+    thumbnail = null;
+    if ($('yt-thumbnail')) $('yt-thumbnail').value = '';
+    if ($('yt-thumbnail-preview')) {
+      $('yt-thumbnail-preview').removeAttribute('src');
       $('yt-thumbnail-preview').hidden = true;
-      return;
     }
-    if (!['image/jpeg', 'image/png'].includes(file.type)) throw Error('Choose a JPG or PNG thumbnail.');
-    if (file.size > 2 * 1024 * 1024) throw Error('Thumbnail must be 2 MiB or smaller.');
+    if ($('yt-thumbnail-selected')) $('yt-thumbnail-selected').textContent = 'No custom thumbnail selected.';
+  }
+}
+
+function markSelectedFrameCard(index) {
+  selectedFrameIndex = index;
+  const gallery = $('yt-thumb-gallery');
+  if (!gallery) return;
+  for (const card of gallery.querySelectorAll('.yt-frame-card')) {
+    card.classList.toggle('selected', Number(card.dataset.index) === index);
+  }
+}
+
+async function pickThumbnailFrame(frame, sourceLabel = 'frame') {
+  try {
+    const jpegBlob = await toYoutubeJpeg(frame.blob);
+    if (!jpegBlob || jpegBlob.size > 2 * 1024 * 1024) {
+      throw Error('Selected frame exceeds YouTube 2 MiB thumbnail limit.');
+    }
+    const safeTime = frame.label.replace(/:/g, '-');
+    const file = new File([jpegBlob], 'thumbnail-' + safeTime + '.jpg', { type: 'image/jpeg' });
+    if (thumbnailUrl) { URL.revokeObjectURL(thumbnailUrl); thumbnailUrl = null; }
     thumbnail = file;
-    $('yt-thumbnail-selected').textContent = file.name + ' · ' + (file.size / 1048576).toFixed(2) + ' MiB';
     thumbnailUrl = URL.createObjectURL(file);
     $('yt-thumbnail-preview').src = thumbnailUrl;
     $('yt-thumbnail-preview').hidden = false;
+    $('yt-thumbnail-selected').textContent = 'Selected ' + sourceLabel + ' ' + frame.label + ' · ' + (file.size / 1024).toFixed(0) + ' KB (tap to zoom)';
+    markSelectedFrameCard(frame.index);
+    settingsChanged();
+    say('Thumbnail set from ' + frame.label + ' (' + (file.size / 1024).toFixed(0) + ' KB).');
+  } catch (error) {
+    say(error.message || 'Could not select thumbnail frame.');
+  }
+}
+
+function appendThumbFrameCard(frame, sourceLabel = 'frame') {
+  const gallery = $('yt-thumb-gallery');
+  if (!gallery) return;
+  const card = document.createElement('div');
+  card.className = 'yt-frame-card';
+  card.dataset.index = String(frame.index);
+
+  const thumbBtn = document.createElement('button');
+  thumbBtn.type = 'button';
+  thumbBtn.className = 'yt-frame-thumb';
+  thumbBtn.setAttribute('aria-label', 'Open frame at ' + frame.label + ' and zoom');
+  thumbBtn.title = 'Tap to open and zoom';
+
+  const img = document.createElement('img');
+  img.src = frame.url;
+  img.alt = 'Frame at ' + frame.label;
+  img.loading = 'lazy';
+
+  const badge = document.createElement('span');
+  badge.className = 'yt-frame-time';
+  badge.textContent = frame.label;
+
+  thumbBtn.append(img, badge);
+  thumbBtn.onclick = () => {
+    if (!lightbox) return;
+    lightbox.open({
+      src: frame.url,
+      title: 'Frame at ' + frame.label + ' (' + frame.width + '×' + frame.height + ')',
+      onUse: () => { void pickThumbnailFrame(frame, sourceLabel); }
+    });
+  };
+
+  const actions = document.createElement('div');
+  actions.className = 'yt-frame-actions';
+  const lbl = document.createElement('span');
+  lbl.className = 'yt-frame-label';
+  lbl.textContent = '#' + (frame.index + 1) + ' · ' + frame.label;
+  const useBtn = document.createElement('button');
+  useBtn.type = 'button';
+  useBtn.className = 'secondary btn-sm';
+  useBtn.textContent = 'Use';
+  useBtn.onclick = () => { void pickThumbnailFrame(frame, sourceLabel); };
+  actions.append(lbl, useBtn);
+
+  card.append(thumbBtn, actions);
+  gallery.append(card);
+}
+
+async function runHtmlThumbnailExtraction() {
+  if (!thumbHtmlSource) return;
+  abortThumbExtraction();
+  revokeThumbFrames();
+  const controller = new AbortController();
+  thumbAbortController = controller;
+  const captionsOff = Boolean($('yt-thumb-captions-off')?.checked);
+  const otherTextOff = Boolean($('yt-thumb-text-off')?.checked);
+  if ($('yt-thumb-stop')) $('yt-thumb-stop').hidden = false;
+  if ($('yt-thumb-reextract')) $('yt-thumb-reextract').hidden = false;
+  const filterNote = [
+    captionsOff ? 'captions off' : 'captions on',
+    otherTextOff ? 'other text off' : 'text on'
+  ].join(', ');
+  setThumbStatus('Loading HTML and extracting 1 frame every 10s (' + filterNote + ')…');
+  try {
+    let totalCount = 0;
+    const frames = await extractHtmlThumbnails(thumbHtmlSource, {
+      intervalSec: 10,
+      maxFrames: 60,
+      captionsOff,
+      otherTextOff,
+      signal: controller.signal,
+      onMeta(meta) {
+        totalCount = meta.count;
+        setThumbStatus(
+          'Extracting ' + meta.count + ' frame' + (meta.count === 1 ? '' : 's') +
+          ' every 10s from ' + (thumbHtmlName || 'HTML') + ' (' + filterNote + ')…'
+        );
+      },
+      onFrame(frame) {
+        thumbFrames.push(frame);
+        appendThumbFrameCard(frame, 'HTML');
+        setThumbStatus(
+          'Extracted ' + thumbFrames.length + ' / ' + (totalCount || thumbFrames.length) +
+          ' frames (' + filterNote + ') · tap any frame to zoom.'
+        );
+      }
+    });
+    if (!frames.length) {
+      setThumbStatus('No frames could be extracted from this HTML file.');
+    } else {
+      setThumbStatus(
+        'Ready: ' + frames.length + ' frame' + (frames.length === 1 ? '' : 's') +
+        ' every 10s from ' + (thumbHtmlName || 'HTML') + ' (' + filterNote + ') · tap any image to open & zoom.'
+      );
+    }
+  } catch (error) {
+    if (error?.name === 'AbortError') {
+      setThumbStatus('Frame extraction stopped (' + thumbFrames.length + ' frame' + (thumbFrames.length === 1 ? '' : 's') + ' kept).');
+    } else {
+      setThumbStatus('HTML frame extraction failed: ' + (error?.message || error));
+      say('HTML thumbnail extraction failed: ' + (error?.message || error));
+    }
+  } finally {
+    if (thumbAbortController === controller) {
+      thumbAbortController = null;
+      if ($('yt-thumb-stop')) $('yt-thumb-stop').hidden = true;
+    }
+  }
+}
+
+async function runMp4ThumbnailExtraction() {
+  const source = selected || bundleFiles.long || bundleFiles.short;
+  if (!source?.blob) {
+    say('Select an MP4 file first to extract frames every 10 seconds.');
+    return;
+  }
+  abortThumbExtraction();
+  revokeThumbFrames();
+  const controller = new AbortController();
+  thumbAbortController = controller;
+  if ($('yt-thumb-stop')) $('yt-thumb-stop').hidden = false;
+  setThumbStatus('Reading MP4 and extracting 1 frame every 10s…');
+  try {
+    let totalCount = 0;
+    const frames = await extractVideoThumbnails(source.blob, {
+      intervalSec: 10,
+      maxFrames: 60,
+      signal: controller.signal,
+      onMeta(meta) {
+        totalCount = meta.count;
+        setThumbStatus('Extracting ' + meta.count + ' frame' + (meta.count === 1 ? '' : 's') + ' every 10s from ' + source.name + '…');
+      },
+      onFrame(frame) {
+        thumbFrames.push(frame);
+        appendThumbFrameCard(frame, 'MP4');
+        setThumbStatus('Extracted ' + thumbFrames.length + ' / ' + (totalCount || thumbFrames.length) + ' frames · tap any frame to zoom.');
+      }
+    });
+    setThumbStatus(
+      frames.length
+        ? 'Ready: ' + frames.length + ' frame' + (frames.length === 1 ? '' : 's') + ' every 10s from ' + source.name + ' · tap any image to open & zoom.'
+        : 'No frames extracted from this MP4.'
+    );
+  } catch (error) {
+    if (error?.name === 'AbortError') {
+      setThumbStatus('MP4 extraction stopped (' + thumbFrames.length + ' frames kept).');
+    } else {
+      setThumbStatus('MP4 frame extraction failed: ' + (error?.message || error));
+    }
+  } finally {
+    if (thumbAbortController === controller) {
+      thumbAbortController = null;
+      if ($('yt-thumb-stop')) $('yt-thumb-stop').hidden = true;
+    }
+  }
+}
+
+$('yt-thumbnail').onchange = async event => {
+  const input = event.target;
+  try {
+    const file = input.files?.[0];
+    if (!file) return;
+    const isHtml = /\.html?$/i.test(file.name) || file.type === 'text/html';
+    if (isHtml) {
+      if (file.size > 15 * 1024 * 1024) throw Error('Choose an HTML file of 15 MiB or smaller.');
+      thumbHtmlSource = await file.text();
+      thumbHtmlName = file.name;
+      input.value = '';
+      await runHtmlThumbnailExtraction();
+      return;
+    }
+    clearThumbnailStudio({ clearHtml: true, clearSelected: false });
+    if (thumbnailUrl) { URL.revokeObjectURL(thumbnailUrl); thumbnailUrl = null; }
+    if (!['image/jpeg', 'image/png'].includes(file.type)) throw Error('Choose a JPG, PNG, or HTML file.');
+    if (file.size > 2 * 1024 * 1024) throw Error('Thumbnail must be 2 MiB or smaller.');
+    thumbnail = file;
+    $('yt-thumbnail-selected').textContent = file.name + ' · ' + (file.size / 1048576).toFixed(2) + ' MiB (tap to zoom)';
+    thumbnailUrl = URL.createObjectURL(file);
+    $('yt-thumbnail-preview').src = thumbnailUrl;
+    $('yt-thumbnail-preview').hidden = false;
+    setThumbStatus('');
     settingsChanged();
   } catch (error) {
-    thumbnail = null;
-    $('yt-thumbnail').value = '';
-    $('yt-thumbnail-preview').hidden = true;
+    input.value = '';
     say(error.message);
   }
 };
+
+function openPreviewLightbox() {
+  if (!lightbox || !thumbnailUrl || $('yt-thumbnail-preview').hidden) return;
+  lightbox.open({
+    src: thumbnailUrl,
+    title: $('yt-thumbnail-selected').textContent.replace(/\s*\(tap to zoom\)$/, '') || 'Selected thumbnail'
+  });
+}
+if ($('yt-thumbnail-preview')) {
+  $('yt-thumbnail-preview').onclick = openPreviewLightbox;
+  $('yt-thumbnail-preview').onkeydown = e => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPreviewLightbox(); }
+  };
+}
+if ($('yt-thumb-captions-off')) {
+  $('yt-thumb-captions-off').onchange = () => {
+    if (thumbHtmlSource) void runHtmlThumbnailExtraction();
+  };
+}
+if ($('yt-thumb-text-off')) {
+  $('yt-thumb-text-off').onchange = () => {
+    if (thumbHtmlSource) void runHtmlThumbnailExtraction();
+  };
+}
+if ($('yt-thumb-reextract')) {
+  $('yt-thumb-reextract').onclick = () => { void runHtmlThumbnailExtraction(); };
+}
+if ($('yt-thumb-extract-mp4')) {
+  $('yt-thumb-extract-mp4').onclick = () => { void runMp4ThumbnailExtraction(); };
+}
+if ($('yt-thumb-stop')) {
+  $('yt-thumb-stop').onclick = () => { abortThumbExtraction(); };
+}
+if ($('yt-thumb-clear')) {
+  $('yt-thumb-clear').onclick = () => {
+    clearThumbnailStudio({ clearHtml: true, clearSelected: true });
+    settingsChanged();
+    say('Thumbnail cleared.');
+  };
+}
 
 async function makeThumbnail(blob) {
   const url = URL.createObjectURL(blob);
