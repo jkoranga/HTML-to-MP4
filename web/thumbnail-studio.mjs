@@ -837,6 +837,7 @@ function dataUrlToBlob(dataUrl) {
 export async function extractHtmlThumbnails(html, {
   intervalSec = 10,
   maxFrames = 60,
+  times: customTimes,
   captionsOff = true,
   otherTextOff = false,
   onMeta = () => {},
@@ -881,7 +882,9 @@ export async function extractHtmlThumbnails(html, {
     signal?.throwIfAborted();
     const meta = await send({ type: 'init' }, 20000);
     const effectiveDuration = meta.duration > 0 ? meta.duration : 30;
-    const times = frameTimes(effectiveDuration, intervalSec, maxFrames);
+    const times = Array.isArray(customTimes) && customTimes.length
+      ? customTimes
+      : frameTimes(effectiveDuration, intervalSec, maxFrames);
     onMeta({ mode: meta.mode, duration: meta.duration, effectiveDuration, count: times.length, width: meta.width, height: meta.height });
 
     const out = [];
@@ -988,11 +991,12 @@ export async function toYoutubeJpeg(blob, maxBytes = 2 * 1024 * 1024) {
   } finally { URL.revokeObjectURL(url); }
 }
 
-// Interactive zoom & pan image lightbox (pinch, wheel, double-tap, drag, +/- buttons).
+// Interactive zoom, pan, swipe-nav & live text/caption toggle image lightbox.
 export function createImageLightbox(dialogEl) {
   const img = dialogEl.querySelector('#yt-lightbox-img');
   const stage = dialogEl.querySelector('#yt-lightbox-stage');
   const titleEl = dialogEl.querySelector('#yt-lightbox-title');
+  const counterEl = dialogEl.querySelector('#yt-lightbox-counter');
   const zoomLabel = dialogEl.querySelector('#yt-lightbox-zoom');
   const useBtn = dialogEl.querySelector('#yt-lightbox-use');
   const dlBtn = dialogEl.querySelector('#yt-lightbox-download');
@@ -1000,13 +1004,27 @@ export function createImageLightbox(dialogEl) {
   const inBtn = dialogEl.querySelector('#yt-zoom-in');
   const outBtn = dialogEl.querySelector('#yt-zoom-out');
   const resetBtn = dialogEl.querySelector('#yt-zoom-reset');
+  const prevBtn = dialogEl.querySelector('#yt-lightbox-prev');
+  const nextBtn = dialogEl.querySelector('#yt-lightbox-next');
+  const capBtn = dialogEl.querySelector('#yt-lightbox-toggle-captions');
+  const textBtn = dialogEl.querySelector('#yt-lightbox-toggle-text');
+  const loadingEl = dialogEl.querySelector('#yt-lightbox-loading');
 
   let scale = 1;
   let tx = 0;
   let ty = 0;
   let onUseCallback = null;
   let onDownloadCallback = null;
+  let onPrevCallback = null;
+  let onNextCallback = null;
+  let onToggleCaptionsCallback = null;
+  let onToggleTextCallback = null;
   let dragging = false;
+  let swiping = false;
+  let swipeLocked = false;
+  let swipeStartX = 0;
+  let swipeStartY = 0;
+  let swipeDx = 0;
   let lastX = 0;
   let lastY = 0;
   let pinchDist = 0;
@@ -1015,16 +1033,101 @@ export function createImageLightbox(dialogEl) {
   function apply() {
     scale = Math.min(5, Math.max(1, scale));
     if (scale === 1) { tx = 0; ty = 0; }
+    img.classList.toggle('dragging', dragging || swipeLocked);
     img.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + scale + ')';
     zoomLabel.textContent = Math.round(scale * 100) + '%';
     stage.style.cursor = scale > 1 ? (dragging ? 'grabbing' : 'grab') : 'zoom-in';
   }
 
-  function reset() { scale = 1; tx = 0; ty = 0; apply(); }
+  function reset() {
+    scale = 1;
+    tx = 0;
+    ty = 0;
+    swiping = false;
+    swipeLocked = false;
+    swipeDx = 0;
+    dragging = false;
+    apply();
+  }
+
+  function setToggleButtons(filterState) {
+    if (!capBtn || !textBtn) return;
+    if (!filterState) {
+      capBtn.hidden = true;
+      textBtn.hidden = true;
+      return;
+    }
+    const captionsVisible = !filterState.captionsOff;
+    const textVisible = !filterState.otherTextOff;
+    capBtn.hidden = false;
+    textBtn.hidden = false;
+    capBtn.setAttribute('aria-pressed', String(captionsVisible));
+    capBtn.textContent = captionsVisible ? 'Captions: On' : 'Captions: Off';
+    textBtn.setAttribute('aria-pressed', String(textVisible));
+    textBtn.textContent = textVisible ? 'Text: On' : 'Text: Off';
+  }
+
+  function applyContent(opts, isUpdate = false) {
+    if (opts.src !== undefined) img.src = opts.src;
+    if (opts.title !== undefined) titleEl.textContent = opts.title;
+    if (counterEl) {
+      if (opts.counter) { counterEl.textContent = opts.counter; counterEl.hidden = false; }
+      else if (!isUpdate || opts.counter === null) counterEl.hidden = true;
+    }
+    if ('onUse' in opts || !isUpdate) onUseCallback = opts.onUse || null;
+    if ('onDownload' in opts || !isUpdate) onDownloadCallback = opts.onDownload || null;
+    if ('onPrev' in opts || !isUpdate) onPrevCallback = opts.onPrev || null;
+    if ('onNext' in opts || !isUpdate) onNextCallback = opts.onNext || null;
+    if ('onToggleCaptions' in opts || !isUpdate) onToggleCaptionsCallback = opts.onToggleCaptions || null;
+    if ('onToggleText' in opts || !isUpdate) onToggleTextCallback = opts.onToggleText || null;
+
+    useBtn.hidden = !onUseCallback;
+    if (dlBtn) dlBtn.hidden = !onDownloadCallback;
+
+    if ('hasPrev' in opts || !isUpdate) {
+      if (prevBtn) prevBtn.disabled = !opts.hasPrev;
+    }
+    if ('hasNext' in opts || !isUpdate) {
+      if (nextBtn) nextBtn.disabled = !opts.hasNext;
+    }
+    if ('hasPrev' in opts || 'hasNext' in opts || 'onPrev' in opts || 'onNext' in opts || !isUpdate) {
+      const showNav = Boolean(
+        (prevBtn && !prevBtn.disabled) || (nextBtn && !nextBtn.disabled) || onPrevCallback || onNextCallback
+      );
+      if (prevBtn) prevBtn.hidden = !showNav;
+      if (nextBtn) nextBtn.hidden = !showNav;
+    }
+    if ('filterState' in opts || !isUpdate) setToggleButtons(opts.filterState || null);
+    if (!isUpdate || opts.resetZoom) reset();
+  }
+
+  function finishSwipe() {
+    if (!swiping && !swipeLocked) return;
+    const dx = swipeDx;
+    const locked = swipeLocked;
+    swiping = false;
+    swipeLocked = false;
+    swipeDx = 0;
+    img.classList.remove('dragging');
+    if (locked && dx <= -50 && onNextCallback && nextBtn && !nextBtn.disabled) {
+      onNextCallback();
+      return;
+    }
+    if (locked && dx >= 50 && onPrevCallback && prevBtn && !prevBtn.disabled) {
+      onPrevCallback();
+      return;
+    }
+    img.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + scale + ')';
+  }
+
   inBtn.onclick = () => { scale += 0.5; apply(); };
   outBtn.onclick = () => { scale -= 0.5; apply(); };
   resetBtn.onclick = reset;
   closeBtn.onclick = () => dialogEl.close();
+  if (prevBtn) prevBtn.onclick = e => { e.stopPropagation(); if (onPrevCallback && !prevBtn.disabled) onPrevCallback(); };
+  if (nextBtn) nextBtn.onclick = e => { e.stopPropagation(); if (onNextCallback && !nextBtn.disabled) onNextCallback(); };
+  if (capBtn) capBtn.onclick = () => { if (onToggleCaptionsCallback) onToggleCaptionsCallback(); };
+  if (textBtn) textBtn.onclick = () => { if (onToggleTextCallback) onToggleTextCallback(); };
   useBtn.onclick = () => {
     if (onUseCallback) onUseCallback();
     dialogEl.close();
@@ -1037,6 +1140,15 @@ export function createImageLightbox(dialogEl) {
   dialogEl.addEventListener('click', e => {
     if (e.target === dialogEl) dialogEl.close();
   });
+  dialogEl.addEventListener('keydown', e => {
+    if (e.key === 'ArrowLeft' && prevBtn && !prevBtn.hidden && !prevBtn.disabled && onPrevCallback) {
+      e.preventDefault();
+      onPrevCallback();
+    } else if (e.key === 'ArrowRight' && nextBtn && !nextBtn.hidden && !nextBtn.disabled && onNextCallback) {
+      e.preventDefault();
+      onNextCallback();
+    }
+  });
 
   stage.addEventListener('wheel', e => {
     e.preventDefault();
@@ -1044,34 +1156,63 @@ export function createImageLightbox(dialogEl) {
     apply();
   }, { passive: false });
 
-  stage.addEventListener('dblclick', () => {
+  stage.addEventListener('dblclick', e => {
+    if (e.target.closest?.('button')) return;
     if (scale > 1.2) reset();
     else { scale = 2.5; apply(); }
   });
 
   stage.addEventListener('pointerdown', e => {
-    if (e.pointerType === 'touch') return; // handled by touch events for pinch
-    if (scale <= 1) return;
-    dragging = true;
-    lastX = e.clientX;
-    lastY = e.clientY;
-    stage.setPointerCapture(e.pointerId);
-    apply();
+    if (e.pointerType === 'touch' || e.target.closest?.('button')) return;
+    if (scale > 1) {
+      dragging = true;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      stage.setPointerCapture(e.pointerId);
+      apply();
+    } else if (onPrevCallback || onNextCallback) {
+      swiping = true;
+      swipeLocked = false;
+      swipeStartX = e.clientX;
+      swipeStartY = e.clientY;
+      swipeDx = 0;
+      stage.setPointerCapture(e.pointerId);
+    }
   });
   stage.addEventListener('pointermove', e => {
-    if (!dragging) return;
-    tx += e.clientX - lastX;
-    ty += e.clientY - lastY;
-    lastX = e.clientX;
-    lastY = e.clientY;
-    apply();
+    if (dragging) {
+      tx += e.clientX - lastX;
+      ty += e.clientY - lastY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      apply();
+      return;
+    }
+    if (swiping && scale === 1) {
+      const dx = e.clientX - swipeStartX;
+      const dy = e.clientY - swipeStartY;
+      if (!swipeLocked && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+        swipeLocked = true;
+        img.classList.add('dragging');
+      }
+      if (swipeLocked) {
+        swipeDx = dx;
+        img.style.transform = 'translate(' + Math.round(dx * 0.45) + 'px, 0px) scale(1)';
+      }
+    }
   });
-  const endDrag = () => { dragging = false; apply(); };
-  stage.addEventListener('pointerup', endDrag);
-  stage.addEventListener('pointercancel', endDrag);
+  const endPointer = () => {
+    if (dragging) { dragging = false; apply(); }
+    finishSwipe();
+  };
+  stage.addEventListener('pointerup', endPointer);
+  stage.addEventListener('pointercancel', endPointer);
 
   stage.addEventListener('touchstart', e => {
+    if (e.target.closest?.('button')) return;
     if (e.touches.length === 2) {
+      swiping = false;
+      swipeLocked = false;
       const dx = e.touches[0].clientX - e.touches[1].clientX;
       const dy = e.touches[0].clientY - e.touches[1].clientY;
       pinchDist = Math.hypot(dx, dy);
@@ -1084,9 +1225,19 @@ export function createImageLightbox(dialogEl) {
         return;
       }
       lastTapAt = now;
-      dragging = scale > 1;
       lastX = e.touches[0].clientX;
       lastY = e.touches[0].clientY;
+      if (scale > 1) {
+        dragging = true;
+        swiping = false;
+      } else if (onPrevCallback || onNextCallback) {
+        dragging = false;
+        swiping = true;
+        swipeLocked = false;
+        swipeStartX = e.touches[0].clientX;
+        swipeStartY = e.touches[0].clientY;
+        swipeDx = 0;
+      }
     }
   }, { passive: true });
   stage.addEventListener('touchmove', e => {
@@ -1105,20 +1256,48 @@ export function createImageLightbox(dialogEl) {
       lastX = e.touches[0].clientX;
       lastY = e.touches[0].clientY;
       apply();
+    } else if (e.touches.length === 1 && swiping && scale === 1) {
+      const dx = e.touches[0].clientX - swipeStartX;
+      const dy = e.touches[0].clientY - swipeStartY;
+      if (!swipeLocked && Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+        swipeLocked = true;
+        img.classList.add('dragging');
+      }
+      if (swipeLocked) {
+        e.preventDefault();
+        swipeDx = dx;
+        img.style.transform = 'translate(' + Math.round(dx * 0.45) + 'px, 0px) scale(1)';
+      }
     }
   }, { passive: false });
-  stage.addEventListener('touchend', () => { dragging = false; pinchDist = 0; }, { passive: true });
+  stage.addEventListener('touchend', () => {
+    dragging = false;
+    pinchDist = 0;
+    finishSwipe();
+  }, { passive: true });
+  stage.addEventListener('touchcancel', () => {
+    dragging = false;
+    pinchDist = 0;
+    swiping = false;
+    swipeLocked = false;
+    swipeDx = 0;
+    apply();
+  }, { passive: true });
 
   return {
-    open({ src, title = 'Thumbnail preview', onUse = null, onDownload = null }) {
-      img.src = src;
-      titleEl.textContent = title;
-      onUseCallback = onUse;
-      onDownloadCallback = onDownload;
-      useBtn.hidden = !onUse;
-      if (dlBtn) dlBtn.hidden = !onDownload;
-      reset();
+    open(opts) {
+      if (loadingEl) loadingEl.hidden = true;
+      applyContent({ title: 'Thumbnail preview', ...opts }, false);
       dialogEl.showModal();
+    },
+    update(opts) {
+      applyContent(opts, true);
+    },
+    setLoading(flag) {
+      if (loadingEl) loadingEl.hidden = !flag;
+    },
+    isOpen() {
+      return dialogEl.open;
     }
   };
 }

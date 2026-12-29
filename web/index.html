@@ -276,21 +276,37 @@
   #yt-image-lightbox { width: min(96vw, 72rem); height: min(92vh, 54rem); max-width: none; max-height: none; padding: 0; border: 1px solid rgba(255,255,255,.16); border-radius: .85rem; background: #0b0f16; color: #f1f5f9; overflow: hidden; }
   #yt-image-lightbox[open] { display: grid; grid-template-rows: auto 1fr; }
   #yt-image-lightbox::backdrop { background: rgba(3, 6, 12, .85); backdrop-filter: blur(4px); }
-  .yt-lightbox-bar { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; padding: .6rem .85rem; background: rgba(15, 23, 42, .92); border-bottom: 1px solid rgba(255,255,255,.12); }
-  #yt-lightbox-title { font-size: .9rem; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .yt-lightbox-tools { display: flex; align-items: center; gap: .35rem; flex-wrap: wrap; }
-  .yt-lightbox-tools button { width: auto; min-width: 34px; min-height: 32px; padding: .2rem .6rem; font-size: .8rem; font-weight: 650; background: #1e293b; color: #f8fafc; border: 1px solid rgba(255,255,255,.18); border-radius: .45rem; cursor: pointer; margin: 0; }
+  .yt-lightbox-bar { display: flex; align-items: center; justify-content: space-between; gap: .45rem .6rem; flex-wrap: wrap; padding: .55rem .8rem; background: rgba(15, 23, 42, .94); border-bottom: 1px solid rgba(255,255,255,.12); }
+  .yt-lightbox-head { display: flex; align-items: center; gap: .5rem; min-width: 0; max-width: 100%; }
+  #yt-lightbox-title { font-size: .88rem; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #yt-lightbox-counter { flex: none; font-size: .74rem; font-weight: 650; color: #94a3b8; font-variant-numeric: tabular-nums; padding: .12rem .45rem; border-radius: 999px; background: rgba(255,255,255,.08); }
+  .yt-lightbox-tools { display: flex; align-items: center; gap: .32rem; flex-wrap: wrap; }
+  .yt-lightbox-tools button { width: auto; min-width: 34px; min-height: 32px; padding: .2rem .58rem; font-size: .78rem; font-weight: 650; background: #1e293b; color: #f8fafc; border: 1px solid rgba(255,255,255,.18); border-radius: .45rem; cursor: pointer; margin: 0; }
   .yt-lightbox-tools button:hover { background: #334155; }
+  .yt-lightbox-tools .yt-lightbox-filter[aria-pressed="true"] { background: #0f766e; border-color: #14b8a6; color: #ecfdf5; }
+  .yt-lightbox-tools .yt-lightbox-filter[aria-pressed="false"] { background: #1e293b; border-color: rgba(255,255,255,.2); color: #cbd5e1; }
   .yt-lightbox-tools .yt-icon-btn { display: inline-grid; place-items: center; width: 34px; padding: 0; }
   .yt-lightbox-tools #yt-lightbox-use { background: var(--blue); border-color: var(--blue); color: #fff; }
-  #yt-lightbox-zoom { min-width: 3.1rem; text-align: center; font-size: .8rem; font-variant-numeric: tabular-nums; color: #cbd5e1; }
+  #yt-lightbox-zoom { min-width: 3.1rem; text-align: center; font-size: .78rem; font-variant-numeric: tabular-nums; color: #cbd5e1; }
   #yt-lightbox-stage { position: relative; display: grid; place-items: center; overflow: hidden; width: 100%; height: 100%; touch-action: none; user-select: none; background: #05080f; cursor: zoom-in; }
-  #yt-lightbox-img { max-width: 100%; max-height: 100%; object-fit: contain; transform-origin: center center; transition: transform .06s linear; pointer-events: none; will-change: transform; }
+  #yt-lightbox-img { max-width: 100%; max-height: 100%; object-fit: contain; transform-origin: center center; transition: transform .12s ease-out; pointer-events: none; will-change: transform; }
+  #yt-lightbox-img.dragging { transition: none; }
+  .yt-lightbox-nav { position: absolute; top: 50%; transform: translateY(-50%); z-index: 4; display: grid; place-items: center; width: 42px; height: 42px; padding: 0; border-radius: 50%; border: 1px solid rgba(255,255,255,.24); background: rgba(15, 23, 42, .68); color: #f8fafc; font-size: 1.65rem; line-height: 1; cursor: pointer; backdrop-filter: blur(4px); margin: 0; }
+  .yt-lightbox-nav:hover:not(:disabled) { background: rgba(30, 41, 59, .9); }
+  .yt-lightbox-nav:disabled { opacity: .28; cursor: default; }
+  .yt-lightbox-nav[hidden] { display: none; }
+  #yt-lightbox-prev { left: .65rem; }
+  #yt-lightbox-next { right: .65rem; }
+  #yt-lightbox-loading { position: absolute; top: .75rem; left: 50%; transform: translateX(-50%); z-index: 5; padding: .28rem .75rem; border-radius: 999px; background: rgba(15, 23, 42, .86); border: 1px solid rgba(255,255,255,.2); color: #f8fafc; font-size: .78rem; font-weight: 600; pointer-events: none; }
+  #yt-lightbox-loading[hidden] { display: none; }
   @media (max-width: 720px) {
     fieldset, .yt-media-grid, .yt-fields-grid, .yt-thumb-top { grid-template-columns: 1fr; }
     #yt-thumb-gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     #yt-thumbnail-preview { max-width: 100%; }
     #yt-image-lightbox { width: 100vw; height: 100dvh; border-radius: 0; border: 0; }
+    .yt-lightbox-nav { width: 38px; height: 38px; font-size: 1.45rem; }
+    #yt-lightbox-prev { left: .35rem; }
+    #yt-lightbox-next { right: .35rem; }
     .brand { position: relative; }
     #mobile-menu { display: grid; place-items: center; }
     .site-nav { display: none; position: absolute; top: calc(100% + .25rem); right: 0; z-index: 25; grid-template-columns: 1fr; padding: .4rem; min-width: 12rem; border: 1px solid var(--border); border-radius: .65rem; background: var(--surface); box-shadow: var(--shadow); }
@@ -856,8 +872,13 @@
 </dialog>
 <dialog id="yt-image-lightbox" aria-labelledby="yt-lightbox-title">
   <div class="yt-lightbox-bar">
-    <span id="yt-lightbox-title">Thumbnail preview</span>
+    <div class="yt-lightbox-head">
+      <span id="yt-lightbox-title">Thumbnail preview</span>
+      <span id="yt-lightbox-counter" hidden>1 / 1</span>
+    </div>
     <div class="yt-lightbox-tools">
+      <button type="button" id="yt-lightbox-toggle-captions" class="yt-lightbox-filter" aria-pressed="false" hidden>Captions: Off</button>
+      <button type="button" id="yt-lightbox-toggle-text" class="yt-lightbox-filter" aria-pressed="true" hidden>Text: On</button>
       <button type="button" id="yt-zoom-out" aria-label="Zoom out">−</button>
       <span id="yt-lightbox-zoom">100%</span>
       <button type="button" id="yt-zoom-in" aria-label="Zoom in">+</button>
@@ -870,7 +891,10 @@
     </div>
   </div>
   <div id="yt-lightbox-stage">
+    <button type="button" id="yt-lightbox-prev" class="yt-lightbox-nav" aria-label="Previous frame" title="Previous frame" hidden>‹</button>
     <img id="yt-lightbox-img" alt="Zoomed thumbnail frame" draggable="false">
+    <button type="button" id="yt-lightbox-next" class="yt-lightbox-nav" aria-label="Next frame" title="Next frame" hidden>›</button>
+    <span id="yt-lightbox-loading" hidden>Updating…</span>
   </div>
 </dialog>
 <dialog id="rename-dialog" aria-labelledby="rename-title">

@@ -28,8 +28,13 @@ let thumbnailUrl = null;
 let thumbHtmlSource = null;
 let thumbHtmlName = '';
 let thumbFrames = [];
+let thumbFrameCache = new Map();
 let thumbAbortController = null;
 let selectedFrameIndex = -1;
+let lightboxIndex = -1;
+let lightboxSource = 'HTML';
+let lightboxRenderToken = 0;
+let lightboxAbortController = null;
 const lightbox = $('yt-image-lightbox') ? createImageLightbox($('yt-image-lightbox')) : null;
 let playlistsEnabled = false;
 let googleScript = null;
@@ -743,6 +748,26 @@ $('yt-load-playlists').onclick = async () => {
   } catch (error) { say(error.message); }
 };
 
+function thumbCacheKey(time, captionsOff, otherTextOff) {
+  return String(time) + '|' + (captionsOff ? '1' : '0') + '|' + (otherTextOff ? '1' : '0');
+}
+
+function abortLightboxRender() {
+  lightboxRenderToken++;
+  if (lightboxAbortController) {
+    lightboxAbortController.abort();
+    lightboxAbortController = null;
+  }
+  if (lightbox) lightbox.setLoading(false);
+}
+
+function clearThumbFrameCache() {
+  for (const entry of thumbFrameCache.values()) {
+    if (entry?.url) URL.revokeObjectURL(entry.url);
+  }
+  thumbFrameCache.clear();
+}
+
 function abortThumbExtraction() {
   if (thumbAbortController) {
     thumbAbortController.abort();
@@ -752,11 +777,14 @@ function abortThumbExtraction() {
 }
 
 function revokeThumbFrames() {
+  abortLightboxRender();
+  const cachedUrls = new Set(Array.from(thumbFrameCache.values(), e => e.url));
   for (const frame of thumbFrames) {
-    if (frame?.url) URL.revokeObjectURL(frame.url);
+    if (frame?.url && !cachedUrls.has(frame.url)) URL.revokeObjectURL(frame.url);
   }
   thumbFrames = [];
   selectedFrameIndex = -1;
+  lightboxIndex = -1;
   if ($('yt-thumb-gallery')) $('yt-thumb-gallery').replaceChildren();
 }
 
@@ -768,6 +796,7 @@ function clearThumbnailStudio({ clearHtml = false, clearSelected = false } = {})
   abortThumbExtraction();
   revokeThumbFrames();
   if (clearHtml) {
+    clearThumbFrameCache();
     thumbHtmlSource = null;
     thumbHtmlName = '';
     if ($('yt-thumb-reextract')) $('yt-thumb-reextract').hidden = true;
@@ -854,6 +883,138 @@ function downloadFrame(frame) {
   say('Downloaded frame ' + frame.label + '.');
 }
 
+function updateGalleryCardImage(frame) {
+  const card = $('yt-thumb-gallery')?.querySelector('.yt-frame-card[data-index="' + frame.index + '"]');
+  const img = card?.querySelector('img');
+  if (img && img.src !== frame.url) img.src = frame.url;
+}
+
+function getThumbFilterState() {
+  return {
+    captionsOff: Boolean($('yt-thumb-captions-off')?.checked),
+    otherTextOff: Boolean($('yt-thumb-text-off')?.checked)
+  };
+}
+
+async function refreshLightboxFrameVariant(index, sourceLabel) {
+  const frame = thumbFrames[index];
+  if (!frame || !thumbHtmlSource || sourceLabel !== 'HTML' || !lightbox) return;
+  const { captionsOff, otherTextOff } = getThumbFilterState();
+  const key = thumbCacheKey(frame.time, captionsOff, otherTextOff);
+  const cached = thumbFrameCache.get(key);
+  if (cached) {
+    abortLightboxRender();
+    frame.blob = cached.blob;
+    frame.url = cached.url;
+    frame.width = cached.width;
+    frame.height = cached.height;
+    frame.captionsOff = captionsOff;
+    frame.otherTextOff = otherTextOff;
+    updateGalleryCardImage(frame);
+    if (lightbox.isOpen() && lightboxIndex === index) {
+      lightbox.update({
+        src: frame.url,
+        title: 'Frame at ' + frame.label + ' (' + frame.width + '×' + frame.height + ')',
+        filterState: { captionsOff, otherTextOff },
+        resetZoom: false
+      });
+    }
+    return;
+  }
+
+  abortLightboxRender();
+  const token = lightboxRenderToken;
+  const controller = new AbortController();
+  lightboxAbortController = controller;
+  lightbox.setLoading(true);
+  try {
+    const [rendered] = await extractHtmlThumbnails(thumbHtmlSource, {
+      times: [frame.time],
+      captionsOff,
+      otherTextOff,
+      signal: controller.signal
+    });
+    if (!rendered || token !== lightboxRenderToken) {
+      if (rendered?.url) URL.revokeObjectURL(rendered.url);
+      return;
+    }
+    thumbFrameCache.set(key, {
+      blob: rendered.blob,
+      url: rendered.url,
+      width: rendered.width,
+      height: rendered.height
+    });
+    frame.blob = rendered.blob;
+    frame.url = rendered.url;
+    frame.width = rendered.width;
+    frame.height = rendered.height;
+    frame.captionsOff = captionsOff;
+    frame.otherTextOff = otherTextOff;
+    updateGalleryCardImage(frame);
+    if (lightbox.isOpen() && lightboxIndex === index) {
+      lightbox.update({
+        src: frame.url,
+        title: 'Frame at ' + frame.label + ' (' + frame.width + '×' + frame.height + ')',
+        filterState: { captionsOff, otherTextOff },
+        resetZoom: false
+      });
+    }
+  } catch (error) {
+    if (error?.name !== 'AbortError') {
+      say('Could not update frame: ' + (error?.message || error));
+    }
+  } finally {
+    if (token === lightboxRenderToken) {
+      lightboxAbortController = null;
+      lightbox.setLoading(false);
+    }
+  }
+}
+
+function showGalleryFrameInLightbox(index, sourceLabel = 'frame', { isOpen = false, resetZoom = true } = {}) {
+  if (!lightbox || index < 0 || index >= thumbFrames.length) return;
+  abortLightboxRender();
+  lightboxIndex = index;
+  lightboxSource = sourceLabel;
+  const frame = thumbFrames[index];
+  const isHtml = sourceLabel === 'HTML' && Boolean(thumbHtmlSource);
+  const filterState = isHtml ? getThumbFilterState() : null;
+  const payload = {
+    src: frame.url,
+    title: 'Frame at ' + frame.label + ' (' + frame.width + '×' + frame.height + ')',
+    counter: (index + 1) + ' / ' + thumbFrames.length,
+    hasPrev: index > 0,
+    hasNext: index < thumbFrames.length - 1,
+    onPrev: () => showGalleryFrameInLightbox(index - 1, sourceLabel, { isOpen: true, resetZoom: true }),
+    onNext: () => showGalleryFrameInLightbox(index + 1, sourceLabel, { isOpen: true, resetZoom: true }),
+    onUse: () => { void pickThumbnailFrame(thumbFrames[index], sourceLabel); },
+    onDownload: () => downloadFrame(thumbFrames[index]),
+    filterState,
+    onToggleCaptions: isHtml ? () => {
+      const cb = $('yt-thumb-captions-off');
+      if (!cb) return;
+      cb.checked = !cb.checked;
+      lightbox.update({ filterState: getThumbFilterState(), resetZoom: false });
+      void refreshLightboxFrameVariant(lightboxIndex, sourceLabel);
+    } : null,
+    onToggleText: isHtml ? () => {
+      const cb = $('yt-thumb-text-off');
+      if (!cb) return;
+      cb.checked = !cb.checked;
+      lightbox.update({ filterState: getThumbFilterState(), resetZoom: false });
+      void refreshLightboxFrameVariant(lightboxIndex, sourceLabel);
+    } : null,
+    resetZoom
+  };
+  if (isOpen && lightbox.isOpen()) lightbox.update(payload);
+  else lightbox.open(payload);
+
+  // If this frame was rendered with older Captions/Text toggles, sync it live.
+  if (isHtml && (frame.captionsOff !== filterState.captionsOff || frame.otherTextOff !== filterState.otherTextOff)) {
+    void refreshLightboxFrameVariant(index, sourceLabel);
+  }
+}
+
 function appendThumbFrameCard(frame, sourceLabel = 'frame') {
   const gallery = $('yt-thumb-gallery');
   if (!gallery) return;
@@ -865,7 +1026,7 @@ function appendThumbFrameCard(frame, sourceLabel = 'frame') {
   thumbBtn.type = 'button';
   thumbBtn.className = 'yt-frame-thumb';
   thumbBtn.setAttribute('aria-label', 'Open frame at ' + frame.label + ' and zoom');
-  thumbBtn.title = 'Tap to open and zoom';
+  thumbBtn.title = 'Tap to open, zoom, and swipe';
 
   const img = document.createElement('img');
   img.src = frame.url;
@@ -878,13 +1039,7 @@ function appendThumbFrameCard(frame, sourceLabel = 'frame') {
 
   thumbBtn.append(img, badge);
   thumbBtn.onclick = () => {
-    if (!lightbox) return;
-    lightbox.open({
-      src: frame.url,
-      title: 'Frame at ' + frame.label + ' (' + frame.width + '×' + frame.height + ')',
-      onUse: () => { void pickThumbnailFrame(frame, sourceLabel); },
-      onDownload: () => downloadFrame(frame)
-    });
+    showGalleryFrameInLightbox(frame.index, sourceLabel, { isOpen: false, resetZoom: true });
   };
 
   const actions = document.createElement('div');
@@ -902,13 +1057,13 @@ function appendThumbFrameCard(frame, sourceLabel = 'frame') {
   dlBtn.setAttribute('aria-label', 'Download frame at ' + frame.label);
   dlBtn.title = 'Download frame';
   dlBtn.append(createDownloadIcon(14));
-  dlBtn.onclick = () => downloadFrame(frame);
+  dlBtn.onclick = () => downloadFrame(thumbFrames[frame.index] || frame);
 
   const useBtn = document.createElement('button');
   useBtn.type = 'button';
   useBtn.className = 'secondary btn-sm';
   useBtn.textContent = 'Use';
-  useBtn.onclick = () => { void pickThumbnailFrame(frame, sourceLabel); };
+  useBtn.onclick = () => { void pickThumbnailFrame(thumbFrames[frame.index] || frame, sourceLabel); };
 
   btns.append(dlBtn, useBtn);
   actions.append(lbl, btns);
@@ -923,8 +1078,7 @@ async function runHtmlThumbnailExtraction() {
   revokeThumbFrames();
   const controller = new AbortController();
   thumbAbortController = controller;
-  const captionsOff = Boolean($('yt-thumb-captions-off')?.checked);
-  const otherTextOff = Boolean($('yt-thumb-text-off')?.checked);
+  const { captionsOff, otherTextOff } = getThumbFilterState();
   if ($('yt-thumb-stop')) $('yt-thumb-stop').hidden = false;
   if ($('yt-thumb-reextract')) $('yt-thumb-reextract').hidden = false;
   const filterNote = [
@@ -948,11 +1102,17 @@ async function runHtmlThumbnailExtraction() {
         );
       },
       onFrame(frame) {
+        frame.captionsOff = captionsOff;
+        frame.otherTextOff = otherTextOff;
+        const key = thumbCacheKey(frame.time, captionsOff, otherTextOff);
+        if (!thumbFrameCache.has(key)) {
+          thumbFrameCache.set(key, { blob: frame.blob, url: frame.url, width: frame.width, height: frame.height });
+        }
         thumbFrames.push(frame);
         appendThumbFrameCard(frame, 'HTML');
         setThumbStatus(
           'Extracted ' + thumbFrames.length + ' / ' + (totalCount || thumbFrames.length) +
-          ' frames (' + filterNote + ') · tap any frame to zoom.'
+          ' frames (' + filterNote + ') · tap any frame to zoom & swipe.'
         );
       }
     });
@@ -961,7 +1121,7 @@ async function runHtmlThumbnailExtraction() {
     } else {
       setThumbStatus(
         'Ready: ' + frames.length + ' frame' + (frames.length === 1 ? '' : 's') +
-        ' every 10s from ' + (thumbHtmlName || 'HTML') + ' (' + filterNote + ') · tap any image to open & zoom.'
+        ' every 10s from ' + (thumbHtmlName || 'HTML') + ' (' + filterNote + ') · tap any image to open, zoom & swipe.'
       );
     }
   } catch (error) {
@@ -1034,6 +1194,7 @@ $('yt-thumbnail').onchange = async event => {
     const isHtml = /\.html?$/i.test(file.name) || file.type === 'text/html';
     if (isHtml) {
       if (file.size > 15 * 1024 * 1024) throw Error('Choose an HTML file of 15 MiB or smaller.');
+      clearThumbFrameCache();
       thumbHtmlSource = await file.text();
       thumbHtmlName = file.name;
       input.value = '';
@@ -1059,9 +1220,12 @@ $('yt-thumbnail').onchange = async event => {
 
 function openPreviewLightbox() {
   if (!lightbox || !thumbnailUrl || $('yt-thumbnail-preview').hidden) return;
+  abortLightboxRender();
+  lightboxIndex = -1;
   lightbox.open({
     src: thumbnailUrl,
     title: $('yt-thumbnail-selected').textContent.replace(/\s*\(tap to zoom\)$/, '') || 'Selected thumbnail',
+    counter: null,
     onDownload: thumbnail ? () => triggerBlobDownload(thumbnail, thumbnail.name || 'thumbnail.jpg') : null
   });
 }
