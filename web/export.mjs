@@ -1425,6 +1425,7 @@ function clearDownload(link, archive = false) {
   } else if (url) URL.revokeObjectURL(url);
   link.removeAttribute('href');
   link.hidden = true;
+  if (link === download) window.__lastRenderedHtml = null;
 }
 
 function hideSubtitles(archive = false) {
@@ -1454,6 +1455,9 @@ function showDownload(job) {
   download.href = URL.createObjectURL(job.output);
   download.download = exportName(job, 'mp4');
   download.hidden = false;
+  window.__lastRenderedHtml = job.html
+    ? { blob: job.html, name: job.html.name || (filenameStem(job.html?.name) || 'rendered') + '.html' }
+    : null;
   saved.textContent = 'MP4 saved on this device.';
   savedSources.hidden = true;
   progressArea.dataset.state = 'complete';

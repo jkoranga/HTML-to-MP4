@@ -27,6 +27,7 @@ let thumbnail = null;
 let thumbnailUrl = null;
 let thumbHtmlSource = null;
 let thumbHtmlName = '';
+let latestRenderedHtml = null;
 let thumbFrames = [];
 let thumbFrameCache = new Map();
 let thumbAbortController = null;
@@ -1343,19 +1344,40 @@ $('yt-file').onchange = async event => {
   } catch (error) { say(error.message); }
 };
 
-async function latest() {
+async function loadRenderedHtmlForThumbnails({ force = false } = {}) {
+  const rendered = latestRenderedHtml || window.__lastRenderedHtml || null;
+  if (!rendered?.blob) return false;
+  if (!force && (thumbHtmlSource || thumbnail)) return false;
+  try {
+    const htmlText = await rendered.blob.text();
+    if (!htmlText || !htmlText.trim()) return false;
+    clearThumbFrameCache();
+    thumbHtmlSource = htmlText;
+    thumbHtmlName = rendered.name || 'rendered.html';
+    void runHtmlThumbnailExtraction();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function latest({ forceHtml = false } = {}) {
   try {
     if (!download.href.startsWith('blob:') || download.hidden) throw Error('Render an MP4 or choose a file first.');
     const response = await fetch(download.href);
     if (!response.ok) throw Error('The latest render is unavailable.');
     select(await response.blob(), download.download);
+    const loadedHtml = await loadRenderedHtmlForThumbnails({ force: forceHtml });
+    if (loadedHtml) {
+      say('Loaded latest render and extracting frames from ' + thumbHtmlName + ' (10s intervals).');
+    }
   } catch (error) { say(error.message); }
 }
-$('yt-render').onclick = latest;
+$('yt-render').onclick = () => { void latest({ forceHtml: false }); };
 $('yt-from-render').onclick = () => {
   clearMetadataFields({ keepFiles: false, keepThumbnail: false });
-  void latest();
-  say('Loaded latest render with cleared metadata. Import a .txt/.json file or enter details.');
+  void latest({ forceHtml: true });
+  say('Loaded latest render with cleared metadata. Extracting thumbnail frames from the same HTML…');
 };
 function renderVisibility() {
   $('yt-render').hidden = $('yt-from-render').hidden = download.hidden || !download.hasAttribute('href');
@@ -2219,6 +2241,12 @@ async function uploadNextAutomaticRender() {
 }
 
 window.addEventListener('mp4-rendered', async event => {
+  if (event.detail?.html) {
+    latestRenderedHtml = {
+      blob: event.detail.html,
+      name: event.detail.htmlName || event.detail.html.name || 'rendered.html'
+    };
+  }
   const job = armed;
   const permission = automaticPermission();
   if (!job && !permission) return;
