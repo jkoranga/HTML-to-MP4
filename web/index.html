@@ -268,9 +268,11 @@
   .yt-frame-thumb { position: relative; display: block; width: 100%; padding: 0; border: 0; border-radius: .45rem; overflow: hidden; background: #0b0f16; cursor: zoom-in; aspect-ratio: 16/9; }
   .yt-frame-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
   .yt-frame-time { position: absolute; bottom: .3rem; right: .3rem; padding: .12rem .4rem; border-radius: .3rem; background: rgba(11, 15, 22, .82); color: #fff; font-size: .72rem; font-weight: 700; font-variant-numeric: tabular-nums; pointer-events: none; }
-  .yt-frame-actions { display: flex; align-items: center; justify-content: space-between; gap: .35rem; }
-  .yt-frame-actions button { width: auto; min-height: 28px; padding: .2rem .55rem; font-size: .75rem; margin: 0; }
-  .yt-frame-label { font-size: .75rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .yt-frame-actions { display: flex; align-items: center; justify-content: space-between; gap: .3rem; min-width: 0; }
+  .yt-frame-btns { display: inline-flex; align-items: center; gap: .25rem; flex: none; }
+  .yt-frame-actions button { width: auto; min-height: 28px; padding: .2rem .5rem; font-size: .75rem; margin: 0; }
+  .yt-frame-actions .yt-frame-dl { display: inline-grid; place-items: center; width: 28px; min-width: 28px; height: 28px; padding: 0; }
+  .yt-frame-label { font-size: .73rem; color: var(--muted); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #yt-image-lightbox { width: min(96vw, 72rem); height: min(92vh, 54rem); max-width: none; max-height: none; padding: 0; border: 1px solid rgba(255,255,255,.16); border-radius: .85rem; background: #0b0f16; color: #f1f5f9; overflow: hidden; }
   #yt-image-lightbox[open] { display: grid; grid-template-rows: auto 1fr; }
   #yt-image-lightbox::backdrop { background: rgba(3, 6, 12, .85); backdrop-filter: blur(4px); }
@@ -279,6 +281,7 @@
   .yt-lightbox-tools { display: flex; align-items: center; gap: .35rem; flex-wrap: wrap; }
   .yt-lightbox-tools button { width: auto; min-width: 34px; min-height: 32px; padding: .2rem .6rem; font-size: .8rem; font-weight: 650; background: #1e293b; color: #f8fafc; border: 1px solid rgba(255,255,255,.18); border-radius: .45rem; cursor: pointer; margin: 0; }
   .yt-lightbox-tools button:hover { background: #334155; }
+  .yt-lightbox-tools .yt-icon-btn { display: inline-grid; place-items: center; width: 34px; padding: 0; }
   .yt-lightbox-tools #yt-lightbox-use { background: var(--blue); border-color: var(--blue); color: #fff; }
   #yt-lightbox-zoom { min-width: 3.1rem; text-align: center; font-size: .8rem; font-variant-numeric: tabular-nums; color: #cbd5e1; }
   #yt-lightbox-stage { position: relative; display: grid; place-items: center; overflow: hidden; width: 100%; height: 100%; touch-action: none; user-select: none; background: #05080f; cursor: zoom-in; }
@@ -859,6 +862,9 @@
       <span id="yt-lightbox-zoom">100%</span>
       <button type="button" id="yt-zoom-in" aria-label="Zoom in">+</button>
       <button type="button" id="yt-zoom-reset">Reset</button>
+      <button type="button" id="yt-lightbox-download" class="yt-icon-btn" aria-label="Download frame" title="Download frame" hidden>
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+      </button>
       <button type="button" id="yt-lightbox-use" hidden>Use as thumbnail</button>
       <button type="button" id="yt-lightbox-close" aria-label="Close preview">×</button>
     </div>

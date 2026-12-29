@@ -816,6 +816,44 @@ async function pickThumbnailFrame(frame, sourceLabel = 'frame') {
   }
 }
 
+function createDownloadIcon(size = 14) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2.2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', 'M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2');
+  svg.append(path);
+  return svg;
+}
+
+function triggerBlobDownload(blob, filename) {
+  if (!blob) return;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+function downloadFrame(frame) {
+  const safeTime = frame.label.replace(/:/g, '-');
+  const ext = frame.blob?.type === 'image/png' ? 'png' : 'jpg';
+  const base = (thumbHtmlName ? thumbHtmlName.replace(/\.[^.]+$/, '') : 'frame').replace(/[^\w.-]+/g, '-');
+  triggerBlobDownload(frame.blob, base + '-' + safeTime + '.' + ext);
+  say('Downloaded frame ' + frame.label + '.');
+}
+
 function appendThumbFrameCard(frame, sourceLabel = 'frame') {
   const gallery = $('yt-thumb-gallery');
   if (!gallery) return;
@@ -844,7 +882,8 @@ function appendThumbFrameCard(frame, sourceLabel = 'frame') {
     lightbox.open({
       src: frame.url,
       title: 'Frame at ' + frame.label + ' (' + frame.width + '×' + frame.height + ')',
-      onUse: () => { void pickThumbnailFrame(frame, sourceLabel); }
+      onUse: () => { void pickThumbnailFrame(frame, sourceLabel); },
+      onDownload: () => downloadFrame(frame)
     });
   };
 
@@ -853,12 +892,26 @@ function appendThumbFrameCard(frame, sourceLabel = 'frame') {
   const lbl = document.createElement('span');
   lbl.className = 'yt-frame-label';
   lbl.textContent = '#' + (frame.index + 1) + ' · ' + frame.label;
+
+  const btns = document.createElement('div');
+  btns.className = 'yt-frame-btns';
+
+  const dlBtn = document.createElement('button');
+  dlBtn.type = 'button';
+  dlBtn.className = 'secondary btn-sm yt-frame-dl';
+  dlBtn.setAttribute('aria-label', 'Download frame at ' + frame.label);
+  dlBtn.title = 'Download frame';
+  dlBtn.append(createDownloadIcon(14));
+  dlBtn.onclick = () => downloadFrame(frame);
+
   const useBtn = document.createElement('button');
   useBtn.type = 'button';
   useBtn.className = 'secondary btn-sm';
   useBtn.textContent = 'Use';
   useBtn.onclick = () => { void pickThumbnailFrame(frame, sourceLabel); };
-  actions.append(lbl, useBtn);
+
+  btns.append(dlBtn, useBtn);
+  actions.append(lbl, btns);
 
   card.append(thumbBtn, actions);
   gallery.append(card);
@@ -1008,7 +1061,8 @@ function openPreviewLightbox() {
   if (!lightbox || !thumbnailUrl || $('yt-thumbnail-preview').hidden) return;
   lightbox.open({
     src: thumbnailUrl,
-    title: $('yt-thumbnail-selected').textContent.replace(/\s*\(tap to zoom\)$/, '') || 'Selected thumbnail'
+    title: $('yt-thumbnail-selected').textContent.replace(/\s*\(tap to zoom\)$/, '') || 'Selected thumbnail',
+    onDownload: thumbnail ? () => triggerBlobDownload(thumbnail, thumbnail.name || 'thumbnail.jpg') : null
   });
 }
 if ($('yt-thumbnail-preview')) {

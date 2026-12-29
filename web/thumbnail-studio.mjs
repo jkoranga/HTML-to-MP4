@@ -995,6 +995,7 @@ export function createImageLightbox(dialogEl) {
   const titleEl = dialogEl.querySelector('#yt-lightbox-title');
   const zoomLabel = dialogEl.querySelector('#yt-lightbox-zoom');
   const useBtn = dialogEl.querySelector('#yt-lightbox-use');
+  const dlBtn = dialogEl.querySelector('#yt-lightbox-download');
   const closeBtn = dialogEl.querySelector('#yt-lightbox-close');
   const inBtn = dialogEl.querySelector('#yt-zoom-in');
   const outBtn = dialogEl.querySelector('#yt-zoom-out');
@@ -1004,6 +1005,7 @@ export function createImageLightbox(dialogEl) {
   let tx = 0;
   let ty = 0;
   let onUseCallback = null;
+  let onDownloadCallback = null;
   let dragging = false;
   let lastX = 0;
   let lastY = 0;
@@ -1027,6 +1029,11 @@ export function createImageLightbox(dialogEl) {
     if (onUseCallback) onUseCallback();
     dialogEl.close();
   };
+  if (dlBtn) {
+    dlBtn.onclick = () => {
+      if (onDownloadCallback) onDownloadCallback();
+    };
+  }
   dialogEl.addEventListener('click', e => {
     if (e.target === dialogEl) dialogEl.close();
   });
@@ -1103,11 +1110,13 @@ export function createImageLightbox(dialogEl) {
   stage.addEventListener('touchend', () => { dragging = false; pinchDist = 0; }, { passive: true });
 
   return {
-    open({ src, title = 'Thumbnail preview', onUse = null }) {
+    open({ src, title = 'Thumbnail preview', onUse = null, onDownload = null }) {
       img.src = src;
       titleEl.textContent = title;
       onUseCallback = onUse;
+      onDownloadCallback = onDownload;
       useBtn.hidden = !onUse;
+      if (dlBtn) dlBtn.hidden = !onDownload;
       reset();
       dialogEl.showModal();
     }
