@@ -1073,12 +1073,28 @@ function appendThumbFrameCard(frame, sourceLabel = 'frame') {
   gallery.append(card);
 }
 
+function getThumbGap() {
+  const raw = $('yt-thumb-gap')?.value || '10';
+  if (raw === 'random') return 'random';
+  const n = Number(raw);
+  return [3, 5, 10, 15, 30].includes(n) ? n : 10;
+}
+
+function formatThumbGap(gap) {
+  return gap === 'random' ? 'random timestamps' : 'every ' + gap + 's';
+}
+
+let lastThumbSource = '';
+
 async function runHtmlThumbnailExtraction() {
   if (!thumbHtmlSource) return;
+  lastThumbSource = 'HTML';
   abortThumbExtraction();
   revokeThumbFrames();
   const controller = new AbortController();
   thumbAbortController = controller;
+  const gap = getThumbGap();
+  const gapText = formatThumbGap(gap);
   const { captionsOff, otherTextOff } = getThumbFilterState();
   if ($('yt-thumb-stop')) $('yt-thumb-stop').hidden = false;
   if ($('yt-thumb-reextract')) $('yt-thumb-reextract').hidden = false;
@@ -1086,11 +1102,11 @@ async function runHtmlThumbnailExtraction() {
     captionsOff ? 'captions off' : 'captions on',
     otherTextOff ? 'other text off' : 'text on'
   ].join(', ');
-  setThumbStatus('Loading HTML and extracting 1 frame every 10s (' + filterNote + ')…');
+  setThumbStatus('Loading HTML and extracting frames (' + gapText + ', ' + filterNote + ')…');
   try {
     let totalCount = 0;
     const frames = await extractHtmlThumbnails(thumbHtmlSource, {
-      intervalSec: 10,
+      intervalSec: gap,
       maxFrames: 60,
       captionsOff,
       otherTextOff,
@@ -1099,7 +1115,7 @@ async function runHtmlThumbnailExtraction() {
         totalCount = meta.count;
         setThumbStatus(
           'Extracting ' + meta.count + ' frame' + (meta.count === 1 ? '' : 's') +
-          ' every 10s from ' + (thumbHtmlName || 'HTML') + ' (' + filterNote + ')…'
+          ' (' + gapText + ') from ' + (thumbHtmlName || 'HTML') + ' (' + filterNote + ')…'
         );
       },
       onFrame(frame) {
@@ -1122,7 +1138,7 @@ async function runHtmlThumbnailExtraction() {
     } else {
       setThumbStatus(
         'Ready: ' + frames.length + ' frame' + (frames.length === 1 ? '' : 's') +
-        ' every 10s from ' + (thumbHtmlName || 'HTML') + ' (' + filterNote + ') · tap any image to open, zoom & swipe.'
+        ' (' + gapText + ') from ' + (thumbHtmlName || 'HTML') + ' (' + filterNote + ') · tap any image to open, zoom & swipe.'
       );
     }
   } catch (error) {
@@ -1143,34 +1159,37 @@ async function runHtmlThumbnailExtraction() {
 async function runMp4ThumbnailExtraction() {
   const source = selected || bundleFiles.long || bundleFiles.short;
   if (!source?.blob) {
-    say('Select an MP4 file first to extract frames every 10 seconds.');
+    say('Select an MP4 file first to extract frames.');
     return;
   }
+  lastThumbSource = 'MP4';
   abortThumbExtraction();
   revokeThumbFrames();
   const controller = new AbortController();
   thumbAbortController = controller;
+  const gap = getThumbGap();
+  const gapText = formatThumbGap(gap);
   if ($('yt-thumb-stop')) $('yt-thumb-stop').hidden = false;
-  setThumbStatus('Reading MP4 and extracting 1 frame every 10s…');
+  setThumbStatus('Reading MP4 and extracting frames (' + gapText + ')…');
   try {
     let totalCount = 0;
     const frames = await extractVideoThumbnails(source.blob, {
-      intervalSec: 10,
+      intervalSec: gap,
       maxFrames: 60,
       signal: controller.signal,
       onMeta(meta) {
         totalCount = meta.count;
-        setThumbStatus('Extracting ' + meta.count + ' frame' + (meta.count === 1 ? '' : 's') + ' every 10s from ' + source.name + '…');
+        setThumbStatus('Extracting ' + meta.count + ' frame' + (meta.count === 1 ? '' : 's') + ' (' + gapText + ') from ' + source.name + '…');
       },
       onFrame(frame) {
         thumbFrames.push(frame);
         appendThumbFrameCard(frame, 'MP4');
-        setThumbStatus('Extracted ' + thumbFrames.length + ' / ' + (totalCount || thumbFrames.length) + ' frames · tap any frame to zoom.');
+        setThumbStatus('Extracted ' + thumbFrames.length + ' / ' + (totalCount || thumbFrames.length) + ' frames · tap any frame to zoom & swipe.');
       }
     });
     setThumbStatus(
       frames.length
-        ? 'Ready: ' + frames.length + ' frame' + (frames.length === 1 ? '' : 's') + ' every 10s from ' + source.name + ' · tap any image to open & zoom.'
+        ? 'Ready: ' + frames.length + ' frame' + (frames.length === 1 ? '' : 's') + ' (' + gapText + ') from ' + source.name + ' · tap any image to open, zoom & swipe.'
         : 'No frames extracted from this MP4.'
     );
   } catch (error) {
@@ -1236,6 +1255,12 @@ if ($('yt-thumbnail-preview')) {
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openPreviewLightbox(); }
   };
 }
+if ($('yt-thumb-gap')) {
+  $('yt-thumb-gap').onchange = () => {
+    if (thumbHtmlSource) void runHtmlThumbnailExtraction();
+    else if (lastThumbSource === 'MP4') void runMp4ThumbnailExtraction();
+  };
+}
 if ($('yt-thumb-captions-off')) {
   $('yt-thumb-captions-off').onchange = () => {
     if (thumbHtmlSource) void runHtmlThumbnailExtraction();
@@ -1257,6 +1282,7 @@ if ($('yt-thumb-stop')) {
 }
 if ($('yt-thumb-clear')) {
   $('yt-thumb-clear').onclick = () => {
+    lastThumbSource = '';
     clearThumbnailStudio({ clearHtml: true, clearSelected: true });
     settingsChanged();
     say('Thumbnail cleared.');

@@ -258,6 +258,8 @@
   .yt-thumb-controls { display: flex; flex-wrap: wrap; gap: .55rem .85rem; align-items: center; }
   .yt-thumb-toggle { display: inline-flex; align-items: center; gap: .4rem; font-size: .84rem; font-weight: 600; cursor: pointer; user-select: none; margin: 0; }
   .yt-thumb-toggle input { width: 1rem; height: 1rem; margin: 0; accent-color: var(--blue); }
+  .yt-thumb-gap-label { display: inline-flex; align-items: center; gap: .4rem; font-size: .84rem; font-weight: 600; margin: 0; }
+  #yt-thumb-gap { width: auto; min-height: 32px; padding: .2rem .55rem; font-size: .82rem; font-weight: 600; border-radius: .45rem; border: 1px solid var(--border); background: var(--surface-2); color: inherit; cursor: pointer; }
   #yt-thumbnail-preview { display: block; width: 100%; max-width: 17rem; aspect-ratio: 16/9; object-fit: cover; border: 1px solid var(--border); border-radius: .55rem; background: #0b0f16; cursor: zoom-in; }
   #yt-thumbnail-preview:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
   #yt-thumb-status:empty { display: none; }
@@ -572,14 +574,24 @@
             <div style="display:grid;gap:.55rem;min-width:0">
               <label class="dropzone">Thumbnail image or HTML file (optional)
                 <input id="yt-thumbnail" type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png,.html,.htm,text/html">
-                <span class="dropzone-hint">JPG/PNG ≤ 2 MiB, or upload HTML to extract 1 frame every 10 seconds</span>
+                <span class="dropzone-hint">JPG/PNG ≤ 2 MiB, or upload HTML to extract frames</span>
               </label>
               <div class="yt-thumb-controls">
+                <label class="yt-thumb-gap-label" for="yt-thumb-gap">Gap
+                  <select id="yt-thumb-gap" aria-label="Frame extraction gap">
+                    <option value="random">Random</option>
+                    <option value="3">3 sec</option>
+                    <option value="5">5 sec</option>
+                    <option value="10" selected>10 sec</option>
+                    <option value="15">15 sec</option>
+                    <option value="30">30 sec</option>
+                  </select>
+                </label>
                 <label class="yt-thumb-toggle"><input type="checkbox" id="yt-thumb-captions-off" checked> Captions off</label>
                 <label class="yt-thumb-toggle"><input type="checkbox" id="yt-thumb-text-off"> Other text off</label>
               </div>
               <div class="upload-buttons">
-                <button id="yt-thumb-extract-mp4" type="button" class="secondary btn-sm">Extract 10s frames from MP4</button>
+                <button id="yt-thumb-extract-mp4" type="button" class="secondary btn-sm">Extract frames from MP4</button>
                 <button id="yt-thumb-reextract" type="button" class="secondary btn-sm" hidden>Refresh HTML frames</button>
                 <button id="yt-thumb-stop" type="button" class="secondary btn-sm" hidden>Stop</button>
                 <button id="yt-thumb-clear" type="button" class="secondary btn-sm">Clear thumbnail</button>

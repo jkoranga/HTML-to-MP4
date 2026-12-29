@@ -11,6 +11,23 @@ export function formatTimestamp(seconds) {
 export function frameTimes(duration, intervalSec = 10, maxFrames = 60) {
   const d = Number(duration);
   if (!Number.isFinite(d) || d <= 0) return [0];
+  if (String(intervalSec).toLowerCase() === 'random') {
+    const target = Math.min(maxFrames, Math.max(3, Math.min(12, Math.round(d / 4) || 6)));
+    const safeEnd = Math.max(0.1, d - 0.1);
+    const bucket = safeEnd / target;
+    const seen = new Set();
+    const times = [];
+    for (let i = 0; i < target; i++) {
+      const raw = i * bucket + Math.random() * bucket;
+      const t = Math.round(Math.min(safeEnd, Math.max(0, raw)) * 100) / 100;
+      const key = Math.floor(t * 10);
+      if (!seen.has(key)) {
+        seen.add(key);
+        times.push(t);
+      }
+    }
+    return times.length ? times.sort((a, b) => a - b) : [0];
+  }
   const step = Math.max(1, Number(intervalSec) || 10);
   const times = [];
   for (let t = 0; t < d && times.length < maxFrames; t += step) {
