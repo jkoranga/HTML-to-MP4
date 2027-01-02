@@ -3,6 +3,7 @@ import { Muxer, ArrayBufferTarget } from './mp4-muxer.mjs';
 import { estimateCaptions, matchCaptions, scriptSrt, transcriptSrt } from './caption-sync.mjs';
 
 import { importLegacyRender, loadBatch, loadJob, loadLatestJob, removeCompletedJob, resetJob, saveBatch, saveJob } from './render-storage.mjs';
+import { createRenderPreview } from './render-preview.mjs';
 
 const checkpointSeconds = 8;
 const sampleRate = 48000;
@@ -1409,7 +1410,14 @@ document.querySelector('#rename-form').addEventListener('submit', (event) => {
   link.click();
 });
 
+const renderPreviewEl = document.querySelector('#render-preview');
+const renderPreview = renderPreviewEl ? createRenderPreview(renderPreviewEl) : null;
+
 function clearDownload(link, archive = false) {
+  if (link === download) {
+    renderPreview?.hide();
+    window.__lastRenderedHtml = null;
+  }
   const url = link.getAttribute('href');
   if (url && archive) {
     const item = document.createElement('li');
@@ -1425,7 +1433,6 @@ function clearDownload(link, archive = false) {
   } else if (url) URL.revokeObjectURL(url);
   link.removeAttribute('href');
   link.hidden = true;
-  if (link === download) window.__lastRenderedHtml = null;
 }
 
 function hideSubtitles(archive = false) {
@@ -1458,6 +1465,8 @@ function showDownload(job) {
   window.__lastRenderedHtml = job.html
     ? { blob: job.html, name: job.html.name || (filenameStem(job.html?.name) || 'rendered') + '.html' }
     : null;
+  const hasAudioHint = typeof job.hasAudio === 'boolean' ? job.hasAudio : (job.voice ? true : null);
+  renderPreview?.show({ src: download.href, name: download.download, hasAudioHint });
   saved.textContent = 'MP4 saved on this device.';
   savedSources.hidden = true;
   progressArea.dataset.state = 'complete';
@@ -1517,9 +1526,19 @@ async function runJob(job) {
     embedded?.close();
   }
   renderController.signal.throwIfAborted();
-  const completed = { ...job, output: mp4 };
+  const hasAudio = Boolean(narration);
+  const completed = { ...job, output: mp4, hasAudio };
   stopRender.hidden = true;
-  window.dispatchEvent(new CustomEvent('mp4-rendered', {detail:{id:completed.id,blob:mp4,name:exportName(completed,'mp4')}}));
+  window.dispatchEvent(new CustomEvent('mp4-rendered', {
+    detail: {
+      id: completed.id,
+      blob: mp4,
+      name: exportName(completed, 'mp4'),
+      html: completed.html || null,
+      htmlName: completed.html?.name || '',
+      hasAudio
+    }
+  }));
   try {
     await resetJob(completed);
   } catch (error) {
