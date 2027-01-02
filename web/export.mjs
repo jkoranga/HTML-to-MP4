@@ -4,6 +4,7 @@ import { estimateCaptions, matchCaptions, scriptSrt, transcriptSrt } from './cap
 
 import { importLegacyRender, loadBatch, loadJob, loadLatestJob, removeCompletedJob, resetJob, saveBatch, saveJob } from './render-storage.mjs';
 import { createRenderPreview } from './render-preview.mjs';
+import { installFrameFilter } from './frame-filter.mjs';
 
 const checkpointSeconds = 8;
 const sampleRate = 48000;
@@ -533,6 +534,7 @@ function studioBridge() {
           copy.style.setProperty('animation', 'none');
           copy.style.setProperty('transition', 'none');
         }
+        window.__htmlToMp4Filter?.applyDomCloneCleanup(live, copy, targetWidth, targetHeight);
       }
       const bodyStyle = getComputedStyle(document.body);
       const htmlStyle = getComputedStyle(document.documentElement);
@@ -677,6 +679,10 @@ function studioBridge() {
               throw new Error('Choose a duration between 0.1 and 600 seconds.');
             }
             drawDom = createDomRenderer(data.width, data.height, data.fps);
+            window.__htmlToMp4Filter?.setOptions({
+              captionsOff: data.captionsEnabled === false,
+              otherTextOff: data.otherTextEnabled === false
+            });
             port.postMessage({ duration, scenes: [], pauses: [], mode: undefined });
             return;
           }
@@ -701,6 +707,10 @@ function studioBridge() {
           if (captionState && typeof data.captionsEnabled === 'boolean' && 'captionsEnabled' in captionState) {
             captionState.captionsEnabled = data.captionsEnabled;
           }
+          window.__htmlToMp4Filter?.setOptions({
+            captionsOff: data.captionsEnabled === false,
+            otherTextOff: data.otherTextEnabled === false
+          });
           capture = new OffscreenCanvas(data.width, data.height);
           captureContext = capture.getContext('2d', { alpha: false });
           if (data.useJpeg) {
@@ -765,6 +775,7 @@ function studioBridge() {
               }));
               if (state.wordTimings[2]) state.stampTriggerTime = state.wordTimings[2].end;
             }
+            window.__htmlToMp4Filter?.applyCaptionHooks();
             port.postMessage({ ready: true });
             return;
           }
@@ -798,12 +809,20 @@ function studioBridge() {
             if (ratio === undefined) return draw(ctx, scene, time, length);
             if (ratio > 0) draw(ctx, scene, ratio * Math.max(0.4, length * 0.92), length);
           };
+          window.__htmlToMp4Filter?.applyCaptionHooks();
           port.postMessage({ ready: true });
         } else if (data.type === 'frame') {
           if (drawDom) {
             await drawDom(Math.min(data.time, duration), captureContext, capture.width, capture.height);
           } else {
-            await draw(Math.min(data.time, duration));
+            const frameFilter = window.__htmlToMp4Filter;
+            frameFilter?.applyCaptionHooks();
+            frameFilter?.beginFrame(stage);
+            try {
+              await draw(Math.min(data.time, duration));
+            } finally {
+              frameFilter?.endFrame(stage);
+            }
             const scale = Math.min(capture.width / stage.width, capture.height / stage.height);
             const width = stage.width * scale;
             const height = stage.height * scale;
@@ -845,7 +864,7 @@ function connectStudio(html) {
   iframe.style.cssText = 'position:fixed;top:0;left:0;width:1280px;height:720px;transform:scale(.002);transform-origin:top left;opacity:.01;pointer-events:none;border:0';
   iframe.sandbox = 'allow-scripts';
   const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; connect-src blob:; font-src data:; form-action 'none'; base-uri 'none'";
-  const script = '<script>(' + studioBridge.toString() + ')();</script>';
+  const script = '<script>window.__htmlToMp4Filter=(' + installFrameFilter.toString() + ')();(' + studioBridge.toString() + ')();</script>';
   iframe.srcdoc = '<!doctype html><meta http-equiv="Content-Security-Policy" content="' +
     policy + '">' + script + html.replace(/^[\uFEFF\s]*<!doctype html[^>]*>/i, '');
 
@@ -1169,7 +1188,9 @@ async function renderVideo(job, narration, { width, height }, useJpeg, media) {
       sourceType: job.sourceType,
       variantId: job.variantId,
       durationOverride: job.durationOverride,
-      voiceFile: job.voice, captionsEnabled: job.captionsEnabled,
+      voiceFile: job.voice,
+      captionsEnabled: job.captionsEnabled !== false,
+      otherTextEnabled: job.otherTextEnabled !== false,
       voice: studioNarration ? {
         sampleRate: speech?.rate ?? narration.sampleRate,
         channels: analysisSamples
@@ -1412,11 +1433,47 @@ document.querySelector('#rename-form').addEventListener('submit', (event) => {
 
 const renderPreviewEl = document.querySelector('#render-preview');
 const renderPreview = renderPreviewEl ? createRenderPreview(renderPreviewEl) : null;
+let lastCompletedJob = null;
+
+function rerenderWithTextOptions({ captionsEnabled, otherTextEnabled }) {
+  if (form.elements.captions) form.elements.captions.value = captionsEnabled ? 'on' : 'off';
+  if (form.elements.otherText) form.elements.otherText.value = otherTextEnabled ? 'on' : 'off';
+  const base = lastCompletedJob;
+  if (!base?.html || base.sourceType === 'video') {
+    report('Settings updated. Choose HTML and click Render MP4 to apply.');
+    return;
+  }
+  const { html, voice, language, resolution, fps, speedPreset, autoSrt, sourceIndex, sourceKey, sourceType,
+    variantId, aspectRatio: jobRatio, aspectMode, durationOverride } = base;
+  const nextJob = {
+    id: crypto.randomUUID(),
+    html, voice, language, resolution, fps,
+    captionsEnabled: Boolean(captionsEnabled),
+    otherTextEnabled: Boolean(otherTextEnabled),
+    speedPreset: speedPreset || 'balanced',
+    autoSrt: autoSrt !== false,
+    sourceIndex, sourceKey, sourceType, variantId,
+    aspectRatio: jobRatio, aspectMode, durationOverride,
+    nextFrame: 0
+  };
+  void withRenderLock(nextJob.id, async (accept) => {
+    await resetJob(nextJob, true);
+    accept(nextJob);
+    const previous = lastStartedJob;
+    lastStartedJob = nextJob.id;
+    if (previous) {
+      void navigator.locks.request(renderLock(previous), { ifAvailable: true }, (lock) =>
+        lock ? removeCompletedJob(previous) : undefined).catch(() => {});
+    }
+    await startRender(nextJob);
+  }, { selected: true });
+}
 
 function clearDownload(link, archive = false) {
   if (link === download) {
     renderPreview?.hide();
     window.__lastRenderedHtml = null;
+    lastCompletedJob = null;
   }
   const url = link.getAttribute('href');
   if (url && archive) {
@@ -1459,6 +1516,7 @@ function showSubtitles(job) {
 
 function showDownload(job) {
   clearDownload(download);
+  lastCompletedJob = job;
   download.href = URL.createObjectURL(job.output);
   download.download = exportName(job, 'mp4');
   download.hidden = false;
@@ -1466,13 +1524,28 @@ function showDownload(job) {
     ? { blob: job.html, name: job.html.name || (filenameStem(job.html?.name) || 'rendered') + '.html' }
     : null;
   const hasAudioHint = typeof job.hasAudio === 'boolean' ? job.hasAudio : (job.voice ? true : null);
-  renderPreview?.show({ src: download.href, name: download.download, hasAudioHint });
+  const captionsEnabled = job.captionsEnabled !== false;
+  const otherTextEnabled = job.otherTextEnabled !== false;
+  renderPreview?.show({
+    src: download.href,
+    name: download.download,
+    hasAudioHint,
+    captionsEnabled,
+    otherTextEnabled,
+    canRerender: Boolean(job.html && job.sourceType !== 'video'),
+    onApplyTextSettings: rerenderWithTextOptions
+  });
   saved.textContent = 'MP4 saved on this device.';
   savedSources.hidden = true;
   progressArea.dataset.state = 'complete';
-  const sync = (job.sourceType === 'studio' || !job.sourceType) && job.captionsEnabled === false ? ' Captions off.' : job.caption
-    ? (job.caption.syncScenes ? ' Speech-matched captions.' : ' Pause-based captions.')
-    : '';
+  const flags = [];
+  if ((job.sourceType === 'studio' || !job.sourceType || job.sourceType === 'canvas' || job.sourceType === 'dom') && !captionsEnabled) {
+    flags.push('Captions off');
+  } else if (job.caption) {
+    flags.push(job.caption.syncScenes ? 'Speech-matched captions' : 'Pause-based captions');
+  }
+  if (!otherTextEnabled) flags.push('Other text off');
+  const sync = flags.length ? ' ' + flags.join(' · ') + '.' : '';
   const ratio = job.aspectRatio ?? '16:9';
   report(job.sourceIndex !== undefined ? 'Video ' + (job.sourceIndex + 1) + ' is ready · ' + ratio + ' · ' + job.resolution + 'p.' + sync
     : job.resolution + 'p · ' + job.fps + ' FPS video is ready.' + sync, 100);
@@ -1722,7 +1795,7 @@ sourceVideo.addEventListener('change', updateSourceSelection);
 
 form.addEventListener('submit', (event) => {
   event.preventDefault();
-  const { audio, language, resolution, fps, captions, speedPreset, autoSrt } = form.elements;
+  const { audio, language, resolution, fps, captions, otherText, speedPreset, autoSrt } = form.elements;
   const sourceIndex = sourceVideo.selectedIndex;
   const selected = detectedVideos[sourceIndex];
   if (!sourceFile || !selected?.supported) return;
@@ -1739,6 +1812,7 @@ form.addEventListener('submit', (event) => {
     aspectMode: aspectRatio.value,
     language: language.value, resolution: resolution.value, fps: Number(fps.value),
     captionsEnabled: captions.value === 'on',
+    otherTextEnabled: otherText ? otherText.value === 'on' : true,
     speedPreset: speedPreset?.value || 'balanced',
     autoSrt: autoSrt ? autoSrt.checked : true,
     nextFrame: 0
@@ -1782,9 +1856,9 @@ restart.addEventListener('click', () => {
   void withRenderLock(expected.id, async (accept) => {
     const current = await loadJob(expected.id);
     if (!current) throw new Error('This saved render is no longer available. Select your HTML to start a new render.');
-    const { id, html, voice, language, resolution, fps, captionsEnabled, speedPreset, autoSrt, sourceIndex, sourceKey, sourceType,
+    const { id, html, voice, language, resolution, fps, captionsEnabled, otherTextEnabled, speedPreset, autoSrt, sourceIndex, sourceKey, sourceType,
       variantId, aspectRatio, aspectMode, durationOverride } = current;
-    const job = { id, html, voice, language, resolution, fps, captionsEnabled, speedPreset, autoSrt, sourceIndex, sourceKey, sourceType,
+    const job = { id, html, voice, language, resolution, fps, captionsEnabled, otherTextEnabled: otherTextEnabled !== false, speedPreset, autoSrt, sourceIndex, sourceKey, sourceType,
       variantId, aspectRatio, aspectMode, durationOverride, nextFrame: 0 };
     await resetJob(job);
     accept(job);
@@ -1798,6 +1872,7 @@ async function showSavedProject(job) {
   form.elements.resolution.value = job.resolution;
   form.elements.fps.value = String(job.fps);
   form.elements.captions.value = job.captionsEnabled === false ? 'off' : 'on';
+  if (form.elements.otherText) form.elements.otherText.value = job.otherTextEnabled === false ? 'off' : 'on';
   if (form.elements.speedPreset && job.speedPreset) form.elements.speedPreset.value = job.speedPreset;
   if (form.elements.autoSrt) form.elements.autoSrt.checked = job.autoSrt !== false;
   aspectRatio.value = job.aspectMode ?? job.aspectRatio ?? 'auto';

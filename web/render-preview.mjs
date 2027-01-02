@@ -38,6 +38,11 @@ export function createRenderPreview(rootEl) {
   const meterFill = rootEl.querySelector('#rp-meter-fill');
   const speed = rootEl.querySelector('#rp-speed');
   const fsBtn = rootEl.querySelector('#rp-fullscreen');
+  const textBarEl = rootEl.querySelector('#rp-text-bar');
+  const capBtn = rootEl.querySelector('#rp-captions-toggle');
+  const textBtn = rootEl.querySelector('#rp-text-toggle');
+  const rerenderBtn = rootEl.querySelector('#rp-rerender');
+  const textNoteEl = rootEl.querySelector('#rp-text-note');
 
   let scrubbing = false;
   let currentSrc = '';
@@ -48,6 +53,12 @@ export function createRenderPreview(rootEl) {
   let analyserData = null;
   let meterRaf = 0;
   let lastVolume = 1;
+  let renderedCaptions = true;
+  let renderedOtherText = true;
+  let draftCaptions = true;
+  let draftOtherText = true;
+  let canRerender = false;
+  let onApplyTextSettings = null;
 
   function setAudioBadge(state, label) {
     if (!badgeEl) return;
@@ -255,6 +266,59 @@ export function createRenderPreview(rootEl) {
       }
     };
   }
+  function updateTextControls() {
+    if (!textBarEl) return;
+    textBarEl.hidden = !canRerender;
+    if (!canRerender) return;
+    if (capBtn) {
+      capBtn.setAttribute('aria-pressed', String(draftCaptions));
+      const label = capBtn.querySelector('.rp-pill-label');
+      if (label) label.textContent = draftCaptions ? 'Captions: On' : 'Captions: Off';
+      else capBtn.textContent = draftCaptions ? 'Captions: On' : 'Captions: Off';
+    }
+    if (textBtn) {
+      textBtn.setAttribute('aria-pressed', String(draftOtherText));
+      const label = textBtn.querySelector('.rp-pill-label');
+      if (label) label.textContent = draftOtherText ? 'Other text: On' : 'Other text: Off';
+      else textBtn.textContent = draftOtherText ? 'Other text: On' : 'Other text: Off';
+    }
+    const dirty = draftCaptions !== renderedCaptions || draftOtherText !== renderedOtherText;
+    if (rerenderBtn) {
+      rerenderBtn.disabled = !dirty;
+      rerenderBtn.dataset.dirty = dirty ? 'true' : 'false';
+      rerenderBtn.textContent = dirty ? 'Apply & Re-render MP4' : 'Matches MP4';
+    }
+    if (textNoteEl) {
+      textNoteEl.textContent = dirty
+        ? 'Changes pending — re-render updates the final MP4 download.'
+        : 'Current MP4 matches these settings.';
+      textNoteEl.dataset.dirty = dirty ? 'true' : 'false';
+    }
+  }
+
+  if (capBtn) {
+    capBtn.onclick = () => {
+      draftCaptions = !draftCaptions;
+      updateTextControls();
+    };
+  }
+  if (textBtn) {
+    textBtn.onclick = () => {
+      draftOtherText = !draftOtherText;
+      updateTextControls();
+    };
+  }
+  if (rerenderBtn) {
+    rerenderBtn.onclick = () => {
+      if (!onApplyTextSettings) return;
+      if (draftCaptions === renderedCaptions && draftOtherText === renderedOtherText) return;
+      video.pause();
+      rerenderBtn.disabled = true;
+      rerenderBtn.textContent = 'Starting…';
+      onApplyTextSettings({ captionsEnabled: draftCaptions, otherTextEnabled: draftOtherText });
+    };
+  }
+
   if (toggleBtn && bodyEl) {
     toggleBtn.onclick = () => {
       const nextHidden = !bodyEl.hidden;
@@ -299,11 +363,25 @@ export function createRenderPreview(rootEl) {
   setRangeFill(seek, 0);
 
   return {
-    show({ src, name = 'rendered.mp4', hasAudioHint: audioHint = null } = {}) {
+    show({
+      src,
+      name = 'rendered.mp4',
+      hasAudioHint: audioHint = null,
+      captionsEnabled = true,
+      otherTextEnabled = true,
+      canRerender: allowRerender = false,
+      onApplyTextSettings: applyCb = null
+    } = {}) {
       if (!src) return;
       currentSrc = src;
       hasAudioHint = audioHint;
       audioConfirmed = false;
+      renderedCaptions = Boolean(captionsEnabled);
+      renderedOtherText = Boolean(otherTextEnabled);
+      draftCaptions = renderedCaptions;
+      draftOtherText = renderedOtherText;
+      canRerender = Boolean(allowRerender && applyCb);
+      onApplyTextSettings = applyCb;
       if (titleEl) titleEl.textContent = name;
       if (metaEl) metaEl.textContent = 'Loading…';
       if (errorEl) errorEl.hidden = true;
@@ -323,6 +401,7 @@ export function createRenderPreview(rootEl) {
       }
       updatePlayButton();
       updateMuteButton();
+      updateTextControls();
       rootEl.hidden = false;
     },
     hide() {
@@ -331,6 +410,8 @@ export function createRenderPreview(rootEl) {
       currentSrc = '';
       hasAudioHint = null;
       audioConfirmed = false;
+      canRerender = false;
+      onApplyTextSettings = null;
       video.removeAttribute('src');
       video.load();
       if (errorEl) errorEl.hidden = true;
