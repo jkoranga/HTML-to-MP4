@@ -166,7 +166,8 @@
   #rp-body { display: grid; min-width: 0; }
   #rp-stage { position: relative; display: grid; place-items: center; background: radial-gradient(circle at center, #0e1628 0%, #04070d 78%); min-height: 210px; max-height: 62vh; overflow: hidden; }
   #rp-video { display: block; width: 100%; max-height: 62vh; object-fit: contain; background: #000; cursor: pointer; }
-  #rp-error { position: absolute; inset: auto .75rem .75rem .75rem; padding: .55rem .8rem; border-radius: .55rem; background: rgba(127,29,29,.94); border: 1px solid rgba(248,113,113,.35); color: #fee2e2; font-size: .8rem; font-weight: 600; text-align: center; }
+  #rp-overlay { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; z-index: 2; }
+  #rp-error { position: absolute; inset: auto .75rem .75rem .75rem; padding: .55rem .8rem; border-radius: .55rem; background: rgba(127,29,29,.94); border: 1px solid rgba(248,113,113,.35); color: #fee2e2; font-size: .8rem; font-weight: 600; text-align: center; z-index: 3; }
   .rp-controls { display: grid; gap: .6rem; padding: .7rem .9rem .78rem; background: #0f172a; border-top: 1px solid rgba(255,255,255,.08); min-width: 0; }
   .rp-seek-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .7rem; align-items: center; }
   .rp-slider { -webkit-appearance: none; appearance: none; width: 100%; height: 6px; border-radius: 999px; background: linear-gradient(90deg, #3b82f6 0%, #3b82f6 var(--rp-pct, 0%), rgba(148,163,184,.26) var(--rp-pct, 0%), rgba(148,163,184,.26) 100%); cursor: pointer; padding: 0; margin: 0; min-height: 0; border: 0; }
@@ -898,6 +899,7 @@
         <div id="rp-body">
           <div id="rp-stage">
             <video id="rp-video" playsinline preload="metadata"></video>
+            <canvas id="rp-overlay" aria-hidden="true"></canvas>
             <div id="rp-error" hidden></div>
           </div>
           <div class="rp-controls">

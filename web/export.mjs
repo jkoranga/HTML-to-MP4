@@ -5,6 +5,7 @@ import { estimateCaptions, matchCaptions, scriptSrt, transcriptSrt } from './cap
 import { importLegacyRender, loadBatch, loadJob, loadLatestJob, removeCompletedJob, resetJob, saveBatch, saveJob } from './render-storage.mjs';
 import { createRenderPreview } from './render-preview.mjs';
 import { installFrameFilter } from './frame-filter.mjs';
+import { bakeLayeredMp4 } from './bake-mp4.mjs';
 
 const checkpointSeconds = 8;
 const sampleRate = 48000;
@@ -597,6 +598,8 @@ function studioBridge() {
     let duration;
     let selectedStore;
     let captionScenes;
+    let layerCaptureEnabled = false;
+    let prevLayerHashes = {};
     window.addEventListener('message', async ({ source, data }) => {
       if (source !== parent || data?.kind !== 'studio-request') return;
       try {
@@ -704,12 +707,15 @@ function studioBridge() {
           draw = timeline.draw ?? stepAnimation(data.fps);
           if (selectedStore) prepareDocumentaryCanvas(stage, selectedStore, data.width, data.height);
           const captionState = selectedStore ? appState : (typeof state === 'undefined' ? undefined : state);
-          if (captionState && typeof data.captionsEnabled === 'boolean' && 'captionsEnabled' in captionState) {
-            captionState.captionsEnabled = data.captionsEnabled;
+          layerCaptureEnabled = Boolean(data.captureLayers);
+          prevLayerHashes = {};
+          if (captionState && 'captionsEnabled' in captionState && (layerCaptureEnabled || typeof data.captionsEnabled === 'boolean')) {
+            captionState.captionsEnabled = layerCaptureEnabled ? true : data.captionsEnabled;
           }
           window.__htmlToMp4Filter?.setOptions({
             captionsOff: data.captionsEnabled === false,
-            otherTextOff: data.otherTextEnabled === false
+            otherTextOff: data.otherTextEnabled === false,
+            captureLayers: layerCaptureEnabled
           });
           capture = new OffscreenCanvas(data.width, data.height);
           captureContext = capture.getContext('2d', { alpha: false });
@@ -812,6 +818,8 @@ function studioBridge() {
           window.__htmlToMp4Filter?.applyCaptionHooks();
           port.postMessage({ ready: true });
         } else if (data.type === 'frame') {
+          let layers = null;
+          let layerMeta = null;
           if (drawDom) {
             await drawDom(Math.min(data.time, duration), captureContext, capture.width, capture.height);
           } else {
@@ -828,13 +836,21 @@ function studioBridge() {
             const height = stage.height * scale;
             const offsetX = (capture.width - width) / 2;
             const offsetY = (capture.height - height) / 2;
+            if (layerCaptureEnabled && frameFilter?.extractLayerPatches) {
+              layers = frameFilter.extractLayerPatches(prevLayerHashes);
+              prevLayerHashes = {
+                caption: layers?.caption?.hash || null,
+                otherText: layers?.otherText?.hash || null
+              };
+              layerMeta = { stageW: stage.width, stageH: stage.height, offsetX, offsetY, drawW: width, drawH: height };
+            }
             if (offsetX > 0.5 || offsetY > 0.5) captureContext.fillRect(0, 0, capture.width, capture.height);
             captureContext.drawImage(stage, offsetX, offsetY, width, height);
           }
           if (!jpegCanvas) {
             const bitmap = capture.transferToImageBitmap();
             try {
-              port.postMessage({ bitmap }, [bitmap]);
+              port.postMessage(layers ? { bitmap, layers, layerMeta } : { bitmap }, [bitmap]);
               return;
             } catch {
               jpegCanvas = document.createElement('canvas');
@@ -846,7 +862,8 @@ function studioBridge() {
           } else {
             jpegCanvas.getContext('2d').drawImage(capture, 0, 0);
           }
-          port.postMessage({ image: jpegCanvas.toDataURL('image/jpeg', 0.92) });
+          const image = jpegCanvas.toDataURL('image/jpeg', 0.92);
+          port.postMessage(layers ? { image, layers, layerMeta } : { image });
         }
       } catch (error) {
         port.postMessage({ error: error.message });
@@ -1125,17 +1142,26 @@ async function chooseVideo(output, fps, preferSoftware = false, speedPreset = 'b
     'This browser has no MP4 encoder for the selected resolution and frame rate.');
 }
 
+function dataUrlToBlob(dataUrl) {
+  const comma = dataUrl.indexOf(',');
+  const mime = (dataUrl.slice(5, comma).split(';')[0] || 'image/png').trim();
+  const bin = atob(dataUrl.slice(comma + 1));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
 async function captureFrame(studio, index, fps) {
   try {
-    const { bitmap, image } = await studio.send({ type: 'frame', time: index / fps, index });
-    if (bitmap instanceof ImageBitmap) return bitmap;
+    const { bitmap, image, layers, layerMeta } = await studio.send({ type: 'frame', time: index / fps, index });
+    if (bitmap instanceof ImageBitmap) return { source: bitmap, layers, layerMeta };
     if (typeof image !== 'string' || !image.startsWith('data:image/jpeg;base64,')) {
       throw new Error('The studio returned an invalid frame.');
     }
     const source = new Image();
     source.src = image;
     await deadline(source.decode(), 15, 'The browser did not decode the captured frame.');
-    return source;
+    return { source, layers, layerMeta };
   } catch (error) {
     throw new FrameCaptureError('Frame capture stopped at frame ' + (index + 1) + '. ' + error.message);
   }
@@ -1158,6 +1184,11 @@ function copyChunk(chunk, metadata) {
 async function renderVideo(job, narration, { width, height }, useJpeg, media) {
   const signal = renderController.signal;
   const fps = job.fps;
+  const useLayeredCapture = Boolean(!media && job.sourceType !== 'dom' && globalThis.VideoDecoder && (!job.nextFrame || job.layerCapture));
+  if (!job.nextFrame) {
+    job.layerCapture = useLayeredCapture;
+    job.overlayLayers = null;
+  }
   const studio = media ? embeddedRenderer(media, width, height) : connectStudio(await job.html.text());
   let encoder;
   let encoderError;
@@ -1191,6 +1222,7 @@ async function renderVideo(job, narration, { width, height }, useJpeg, media) {
       voiceFile: job.voice,
       captionsEnabled: job.captionsEnabled !== false,
       otherTextEnabled: job.otherTextEnabled !== false,
+      captureLayers: useLayeredCapture,
       voice: studioNarration ? {
         sampleRate: speech?.rate ?? narration.sampleRate,
         channels: analysisSamples
@@ -1256,6 +1288,31 @@ async function renderVideo(job, narration, { width, height }, useJpeg, media) {
     const batchLength = checkpointSeconds * fps;
     const queueLimit = job.speedPreset === 'fast' ? 32 : 24;
     let chunks = [];
+    const capTimeline = useLayeredCapture && job.overlayLayers?.caption ? [...job.overlayLayers.caption] : [];
+    const textTimeline = useLayeredCapture && job.overlayLayers?.otherText ? [...job.overlayLayers.otherText] : [];
+    let layerMeta = useLayeredCapture && job.overlayLayers?.stageW
+      ? {
+          stageW: job.overlayLayers.stageW,
+          stageH: job.overlayLayers.stageH,
+          offsetX: job.overlayLayers.offsetX || 0,
+          offsetY: job.overlayLayers.offsetY || 0,
+          drawW: job.overlayLayers.drawW || width,
+          drawH: job.overlayLayers.drawH || height
+        }
+      : null;
+    let prevCap = null;
+    let prevText = null;
+    const appendSprite = (timeline, prev, patch, t0, t1) => {
+      if (!patch) return null;
+      if (patch.same && prev) { prev.end = t1; return prev; }
+      if (patch.dataUrl) {
+        const entry = { start: t0, end: t1, x: patch.x, y: patch.y, w: patch.w, h: patch.h, blob: dataUrlToBlob(patch.dataUrl) };
+        timeline.push(entry);
+        return entry;
+      }
+      return prev;
+    };
+
     encoder = new VideoEncoder({
       output: (chunk, metadata) => chunks.push(copyChunk(chunk, metadata)),
       error: (error) => { encoderError = new VideoEncodingError('Video encoding stopped. ' + error.message); }
@@ -1269,7 +1326,14 @@ async function renderVideo(job, narration, { width, height }, useJpeg, media) {
       for (let index = start; index < end; index++) {
         signal.throwIfAborted();
         if (encoderError) throw encoderError;
-        const source = await captureFrame(studio, index, fps);
+        const { source, layers, layerMeta: meta } = await captureFrame(studio, index, fps);
+        if (useLayeredCapture && layers) {
+          if (meta && !layerMeta) layerMeta = meta;
+          const t0 = index / fps;
+          const t1 = (index + 1) / fps;
+          prevCap = appendSprite(capTimeline, prevCap, layers.caption, t0, t1);
+          prevText = appendSprite(textTimeline, prevText, layers.otherText, t0, t1);
+        }
         const timestamp = Math.round(index * 1e6 / fps);
         let frame;
         try {
@@ -1299,10 +1363,18 @@ async function renderVideo(job, narration, { width, height }, useJpeg, media) {
       await encoderStep(() => deadline(encoder.flush(), 45, 'The encoder did not respond.'));
       if (encoderError) throw encoderError;
       if (chunks.length !== end - start) throw new VideoEncodingError('The encoder returned an incomplete frame batch.');
+      if (useLayeredCapture && (capTimeline.length || textTimeline.length) && layerMeta) {
+        job.overlayLayers = { ...layerMeta, caption: capTimeline, otherText: textTimeline };
+      }
       await saveBatch({ ...job, nextFrame: end }, start, chunks);
       job.nextFrame = end;
       chunks = [];
       savedPoint(job);
+    }
+    if (useLayeredCapture) {
+      job.overlayLayers = (capTimeline.length || textTimeline.length) && layerMeta
+        ? { ...layerMeta, caption: capTimeline, otherText: textTimeline }
+        : null;
     }
   } finally {
     studio.close();
@@ -1344,6 +1416,7 @@ async function assemble(job, narration, { width, height }) {
     }
   }
 
+  const audioChunks = [];
   if (audio) {
     report('Processing voice-over…', 97);
     const offline = new OfflineAudioContext(2, Math.round(frameCount / fps * sampleRate), sampleRate);
@@ -1356,7 +1429,10 @@ async function assemble(job, narration, { width, height }) {
     const right = sound.getChannelData(1);
     let encoderError;
     const encoder = new AudioEncoder({
-      output: (chunk, metadata) => muxer.addAudioChunk(chunk, metadata),
+      output: (chunk, metadata) => {
+        muxer.addAudioChunk(chunk, metadata);
+        if (job.overlayLayers) audioChunks.push(copyChunk(chunk, metadata));
+      },
       error: (error) => { encoderError = error; }
     });
     const audioBatchFrames = 4800;
@@ -1394,7 +1470,12 @@ async function assemble(job, narration, { width, height }) {
 
   report('Finalizing MP4…', 99);
   muxer.finalize();
-  return new Blob([muxer.target.buffer], { type: 'video/mp4' });
+  return {
+    blob: new Blob([muxer.target.buffer], { type: 'video/mp4' }),
+    audioChunks: job.overlayLayers ? audioChunks : null,
+    audioCodec: audio?.codec || null,
+    audioSampleRate: audio ? sampleRate : null
+  };
 }
 
 function filenameStem(name) {
@@ -1406,14 +1487,125 @@ function exportName(job, extension) {
   return (filenameStem(job.html?.name) || 'documentary') + '.' + extension;
 }
 
-document.addEventListener('click', (event) => {
-  const link = event.target.closest('a.download[download][href]');
-  if (!link) return;
-  event.preventDefault();
+const renderPreviewEl = document.querySelector('#render-preview');
+const renderPreview = renderPreviewEl ? createRenderPreview(renderPreviewEl) : null;
+let lastCompletedJob = null;
+let baseOutputUrl = '';
+const bakedMp4Cache = new Map();
+let activeBakePromise = null;
+
+function hasOverlayLayers(job) {
+  return Boolean(job?.overlayLayers && (job.overlayLayers.caption?.length || job.overlayLayers.otherText?.length));
+}
+
+function setDownloadBlob(blob, filename) {
+  const prevUrl = download.getAttribute('href');
+  const nextUrl = URL.createObjectURL(blob);
+  download.href = nextUrl;
+  if (filename) download.download = filename;
+  download.hidden = false;
+  if (prevUrl && prevUrl !== baseOutputUrl && !downloads.has(prevUrl)) URL.revokeObjectURL(prevUrl);
+  return nextUrl;
+}
+
+function openRenameDialogFor(link) {
   pendingDownload = link;
   downloadName.value = link.download;
   renameDialog.showModal();
   downloadName.setSelectionRange(0, link.download.lastIndexOf('.'));
+}
+
+async function applyLayeredOutput({ captionsEnabled, otherTextEnabled }) {
+  const job = lastCompletedJob;
+  if (!job || !hasOverlayLayers(job) || !job.baseOutput) return null;
+  if (activeBakePromise) return activeBakePromise;
+  const cap = Boolean(captionsEnabled);
+  const txt = Boolean(otherTextEnabled);
+  if (form.elements.captions) form.elements.captions.value = cap ? 'on' : 'off';
+  if (form.elements.otherText) form.elements.otherText.value = txt ? 'on' : 'off';
+  const work = (async () => {
+    const cacheKey = job.id + '|' + (cap ? 1 : 0) + '|' + (txt ? 1 : 0);
+    let bakedBlob = (!cap && !txt) ? job.baseOutput : bakedMp4Cache.get(cacheKey);
+    const instant = Boolean(bakedBlob);
+    if (!bakedBlob) {
+      const output = outputSize(job.resolution, job.aspectRatio);
+      progressArea.dataset.state = 'running';
+      report('Applying layers to final MP4…', 5);
+      bakedBlob = await bakeLayeredMp4({
+        jobId: job.id,
+        videoConfig: job.video.config,
+        videoCodec: job.video.codec,
+        width: output.width,
+        height: output.height,
+        fps: job.fps,
+        frameCount: job.frameCount,
+        batchLength: checkpointSeconds * job.fps,
+        loadBatch,
+        audioCodec: job.audioCodec,
+        audioSampleRate: job.audioSampleRate,
+        audioChunks: job.audioChunks,
+        overlayLayers: job.overlayLayers,
+        includeCaptions: cap,
+        includeOtherText: txt,
+        Muxer,
+        ArrayBufferTarget,
+        onProgress: (pct) => report('Applying layers to final MP4…', pct)
+      });
+      bakedMp4Cache.set(cacheKey, bakedBlob);
+    }
+    job.output = bakedBlob;
+    job.bakedCaptions = cap;
+    job.bakedOtherText = txt;
+    job.captionsEnabled = cap;
+    job.otherTextEnabled = txt;
+    const filename = exportName(job, 'mp4');
+    setDownloadBlob(bakedBlob, filename);
+    renderPreview?.setBakedState({ captionsEnabled: cap, otherTextEnabled: txt });
+    window.dispatchEvent(new CustomEvent('mp4-rendered', {
+      detail: {
+        id: job.id,
+        blob: bakedBlob,
+        name: filename,
+        html: job.html || null,
+        htmlName: job.html?.name || '',
+        hasAudio: Boolean(job.hasAudio)
+      }
+    }));
+    progressArea.dataset.state = 'complete';
+    const label = [cap ? 'Captions On' : 'Captions Off', txt ? 'Other text On' : 'Other text Off'].join(' · ');
+    report((instant ? 'Final MP4 ready immediately (cached). ' : 'Final MP4 updated without re-rendering HTML. ') + label + '.', 100);
+    return bakedBlob;
+  })();
+  activeBakePromise = work;
+  try {
+    return await work;
+  } catch (error) {
+    progressArea.dataset.state = 'error';
+    report('Could not fast-composite layers: ' + (error?.message || 'Try re-rendering.'), 100);
+    throw error;
+  } finally {
+    if (activeBakePromise === work) activeBakePromise = null;
+  }
+}
+
+document.addEventListener('click', (event) => {
+  const link = event.target.closest('a.download[download][href]');
+  if (!link) return;
+  event.preventDefault();
+  if (link === download && hasOverlayLayers(lastCompletedJob) && renderPreview?.hasPendingLayerChanges?.()) {
+    const draft = renderPreview.getDraftTextSettings();
+    void applyLayeredOutput(draft).then(() => openRenameDialogFor(link)).catch(() => {});
+    return;
+  }
+  openRenameDialogFor(link);
+});
+
+const ytFromRenderLink = document.querySelector('#yt-from-render');
+ytFromRenderLink?.addEventListener('click', (event) => {
+  if (!hasOverlayLayers(lastCompletedJob) || !renderPreview?.hasPendingLayerChanges?.()) return;
+  event.preventDefault();
+  const draft = renderPreview.getDraftTextSettings();
+  void applyLayeredOutput(draft).then(() => { location.hash = '#youtube'; }).catch(() => {});
 });
 
 document.querySelector('#rename-cancel').addEventListener('click', () => renameDialog.close());
@@ -1430,10 +1622,6 @@ document.querySelector('#rename-form').addEventListener('submit', (event) => {
   renameDialog.close();
   link.click();
 });
-
-const renderPreviewEl = document.querySelector('#render-preview');
-const renderPreview = renderPreviewEl ? createRenderPreview(renderPreviewEl) : null;
-let lastCompletedJob = null;
 
 function rerenderWithTextOptions({ captionsEnabled, otherTextEnabled }) {
   if (form.elements.captions) form.elements.captions.value = captionsEnabled ? 'on' : 'off';
@@ -1474,6 +1662,7 @@ function clearDownload(link, archive = false) {
     renderPreview?.hide();
     window.__lastRenderedHtml = null;
     lastCompletedJob = null;
+    bakedMp4Cache.clear();
   }
   const url = link.getAttribute('href');
   if (url && archive) {
@@ -1487,7 +1676,11 @@ function clearDownload(link, archive = false) {
     exportList.prepend(item);
     exportList.hidden = false;
     downloads.add(url);
-  } else if (url) URL.revokeObjectURL(url);
+  } else if (url && !downloads.has(url)) URL.revokeObjectURL(url);
+  if (link === download && baseOutputUrl) {
+    if (baseOutputUrl !== url && !downloads.has(baseOutputUrl)) URL.revokeObjectURL(baseOutputUrl);
+    baseOutputUrl = '';
+  }
   link.removeAttribute('href');
   link.hidden = true;
 }
@@ -1517,34 +1710,60 @@ function showSubtitles(job) {
 function showDownload(job) {
   clearDownload(download);
   lastCompletedJob = job;
-  download.href = URL.createObjectURL(job.output);
-  download.download = exportName(job, 'mp4');
-  download.hidden = false;
+  const layered = hasOverlayLayers(job) && Boolean(job.baseOutput);
+  const filename = exportName(job, 'mp4');
+  let previewSrc;
+  if (layered) {
+    baseOutputUrl = URL.createObjectURL(job.baseOutput);
+    previewSrc = baseOutputUrl;
+    if (job.output === job.baseOutput) {
+      download.href = baseOutputUrl;
+      download.download = filename;
+      download.hidden = false;
+    } else {
+      download.href = URL.createObjectURL(job.output);
+      download.download = filename;
+      download.hidden = false;
+    }
+  } else {
+    download.href = URL.createObjectURL(job.output);
+    download.download = filename;
+    download.hidden = false;
+    previewSrc = download.href;
+  }
   window.__lastRenderedHtml = job.html
     ? { blob: job.html, name: job.html.name || (filenameStem(job.html?.name) || 'rendered') + '.html' }
     : null;
   const hasAudioHint = typeof job.hasAudio === 'boolean' ? job.hasAudio : (job.voice ? true : null);
   const captionsEnabled = job.captionsEnabled !== false;
   const otherTextEnabled = job.otherTextEnabled !== false;
+  const bakedCaptions = layered ? Boolean(job.bakedCaptions) : captionsEnabled;
+  const bakedOtherText = layered ? Boolean(job.bakedOtherText) : otherTextEnabled;
   renderPreview?.show({
-    src: download.href,
+    src: previewSrc,
     name: download.download,
     hasAudioHint,
     captionsEnabled,
     otherTextEnabled,
+    bakedCaptions,
+    bakedOtherText,
+    overlayLayers: layered ? job.overlayLayers : null,
     canRerender: Boolean(job.html && job.sourceType !== 'video'),
+    onApplyLayeredOutput: layered ? applyLayeredOutput : null,
     onApplyTextSettings: rerenderWithTextOptions
   });
   saved.textContent = 'MP4 saved on this device.';
   savedSources.hidden = true;
   progressArea.dataset.state = 'complete';
   const flags = [];
-  if ((job.sourceType === 'studio' || !job.sourceType || job.sourceType === 'canvas' || job.sourceType === 'dom') && !captionsEnabled) {
+  if (layered) {
+    flags.push('Instant caption/text toggle ready');
+  } else if ((job.sourceType === 'studio' || !job.sourceType || job.sourceType === 'canvas' || job.sourceType === 'dom') && !captionsEnabled) {
     flags.push('Captions off');
   } else if (job.caption) {
     flags.push(job.caption.syncScenes ? 'Speech-matched captions' : 'Pause-based captions');
   }
-  if (!otherTextEnabled) flags.push('Other text off');
+  if (!layered && !otherTextEnabled) flags.push('Other text off');
   const sync = flags.length ? ' ' + flags.join(' · ') + '.' : '';
   const ratio = job.aspectRatio ?? '16:9';
   report(job.sourceIndex !== undefined ? 'Video ' + (job.sourceIndex + 1) + ' is ready · ' + ratio + ' · ' + job.resolution + 'p.' + sync
@@ -1594,13 +1813,29 @@ async function runJob(job) {
     if (!job.frameCount || job.nextFrame < job.frameCount) {
       await renderVideo(job, narration, output, Boolean(job.useJpeg), embedded?.media);
     }
-    mp4 = await assemble(job, narration, output);
+    const assembled = await assemble(job, narration, output);
+    mp4 = assembled.blob;
+    if (hasOverlayLayers(job)) {
+      job.audioChunks = assembled.audioChunks;
+      job.audioCodec = assembled.audioCodec;
+      job.audioSampleRate = assembled.audioSampleRate;
+    }
   } finally {
     embedded?.close();
   }
   renderController.signal.throwIfAborted();
   const hasAudio = Boolean(narration);
-  const completed = { ...job, output: mp4, hasAudio };
+  const layered = hasOverlayLayers(job);
+  const completed = layered
+    ? {
+        ...job,
+        output: mp4,
+        baseOutput: mp4,
+        bakedCaptions: false,
+        bakedOtherText: false,
+        hasAudio
+      }
+    : { ...job, output: mp4, hasAudio };
   stopRender.hidden = true;
   window.dispatchEvent(new CustomEvent('mp4-rendered', {
     detail: {
@@ -1613,7 +1848,9 @@ async function runJob(job) {
     }
   }));
   try {
-    await resetJob(completed);
+    // Keep saved base video frame batches for layered jobs so final MP4 baking never re-renders HTML.
+    if (layered) await saveJob(completed);
+    else await resetJob(completed);
   } catch (error) {
     showDownload(completed);
     saved.textContent = 'MP4 is ready to download. Browser storage could not keep a copy.';

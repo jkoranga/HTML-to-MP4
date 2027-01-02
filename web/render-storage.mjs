@@ -55,11 +55,14 @@ export const saveBatch = (job, start, chunks) => transaction(['jobs', 'frames'],
   tx.objectStore('jobs').put(job);
 });
 
-export const removeCompletedJob = (id) => transaction(['jobs'], 'readwrite', (tx) => {
+export const removeCompletedJob = (id) => transaction(['jobs', 'frames'], 'readwrite', (tx) => {
   const jobs = tx.objectStore('jobs');
   const request = jobs.get(id);
   request.onsuccess = () => {
-    if (request.result?.output) jobs.delete(id);
+    if (request.result?.output) {
+      jobs.delete(id);
+      tx.objectStore('frames').delete(frameRange(id));
+    }
   };
 });
 

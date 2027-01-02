@@ -1,3 +1,5 @@
+import { findActiveSprite } from './bake-mp4.mjs';
+
 function formatTime(sec) {
   const s = Number.isFinite(sec) && sec > 0 ? Math.floor(sec) : 0;
   const hrs = Math.floor(s / 3600);
@@ -26,6 +28,8 @@ export function createRenderPreview(rootEl) {
   const toggleBtn = rootEl.querySelector('#rp-toggle');
   const stageEl = rootEl.querySelector('#rp-stage');
   const video = rootEl.querySelector('#rp-video');
+  const overlayCanvas = rootEl.querySelector('#rp-overlay');
+  const overlayCtx = overlayCanvas?.getContext('2d') || null;
   const errorEl = rootEl.querySelector('#rp-error');
   const playBtn = rootEl.querySelector('#rp-play');
   const backBtn = rootEl.querySelector('#rp-back');
@@ -52,13 +56,21 @@ export function createRenderPreview(rootEl) {
   let analyser = null;
   let analyserData = null;
   let meterRaf = 0;
+  let overlayRaf = 0;
+  let overlayVfcId = 0;
   let lastVolume = 1;
   let renderedCaptions = true;
   let renderedOtherText = true;
   let draftCaptions = true;
   let draftOtherText = true;
   let canRerender = false;
+  let layeredMode = false;
+  let overlayLayers = null;
+  let onApplyLayeredOutput = null;
   let onApplyTextSettings = null;
+  let baking = false;
+  const spriteCache = new Map();
+  const spritePending = new Set();
 
   function setAudioBadge(state, label) {
     if (!badgeEl) return;
@@ -178,6 +190,186 @@ export function createRenderPreview(rootEl) {
     meterRaf = requestAnimationFrame(tickMeter);
   }
 
+  function clearSpriteCache() {
+    for (const img of spriteCache.values()) {
+      try { img?.close?.(); } catch {}
+    }
+    spriteCache.clear();
+    spritePending.clear();
+  }
+
+  function decodeBlob(blob) {
+    if (!blob) return Promise.resolve(null);
+    if (typeof createImageBitmap === 'function') {
+      return createImageBitmap(blob).catch(() => null);
+    }
+    return new Promise((resolve) => {
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+      img.onerror = () => { URL.revokeObjectURL(url); resolve(null); };
+      img.src = url;
+    });
+  }
+
+  function ensureSprite(sprite) {
+    if (!sprite?.blob) return null;
+    if (spriteCache.has(sprite.blob)) return spriteCache.get(sprite.blob);
+    if (!spritePending.has(sprite.blob)) {
+      spritePending.add(sprite.blob);
+      const targetLayers = overlayLayers;
+      decodeBlob(sprite.blob).then((img) => {
+        spritePending.delete(sprite.blob);
+        if (!img) return;
+        if (overlayLayers !== targetLayers) { try { img.close?.(); } catch {} return; }
+        spriteCache.set(sprite.blob, img);
+        drawOverlayFrame(video.currentTime || 0);
+      });
+    }
+    return null;
+  }
+
+  function predecodeSprites(layers) {
+    if (!layers) return;
+    const all = [...(layers.otherText || []), ...(layers.caption || [])];
+    for (const s of all) ensureSprite(s);
+  }
+
+  function positionOverlay() {
+    if (!overlayCanvas || !stageEl) return;
+    if (!layeredMode || !overlayLayers) {
+      overlayCanvas.hidden = true;
+      overlayCanvas.style.width = '0px';
+      overlayCanvas.style.height = '0px';
+      return;
+    }
+    const stageRect = stageEl.getBoundingClientRect();
+    const videoRect = video.getBoundingClientRect();
+    const vw = video.videoWidth || (overlayLayers.drawW ? Math.round(overlayLayers.drawW + (overlayLayers.offsetX || 0) * 2) : overlayLayers.stageW) || 1280;
+    const vh = video.videoHeight || (overlayLayers.drawH ? Math.round(overlayLayers.drawH + (overlayLayers.offsetY || 0) * 2) : overlayLayers.stageH) || 720;
+    if (overlayCanvas.width !== vw || overlayCanvas.height !== vh) {
+      overlayCanvas.width = vw;
+      overlayCanvas.height = vh;
+    }
+    if (videoRect.width <= 0 || videoRect.height <= 0) {
+      overlayCanvas.hidden = true;
+      return;
+    }
+    const boxAspect = videoRect.width / videoRect.height;
+    const vidAspect = vw / vh;
+    let renderW = videoRect.width;
+    let renderH = videoRect.height;
+    let renderLeft = videoRect.left - stageRect.left;
+    let renderTop = videoRect.top - stageRect.top;
+    if (vidAspect > boxAspect) {
+      renderH = videoRect.width / vidAspect;
+      renderTop += (videoRect.height - renderH) / 2;
+    } else {
+      renderW = videoRect.height * vidAspect;
+      renderLeft += (videoRect.width - renderW) / 2;
+    }
+    if (overlayCanvas.width !== vw || overlayCanvas.height !== vh) {
+      overlayCanvas.width = vw;
+      overlayCanvas.height = vh;
+    }
+    overlayCanvas.style.left = renderLeft.toFixed(2) + 'px';
+    overlayCanvas.style.top = renderTop.toFixed(2) + 'px';
+    overlayCanvas.style.width = renderW.toFixed(2) + 'px';
+    overlayCanvas.style.height = renderH.toFixed(2) + 'px';
+    overlayCanvas.hidden = false;
+  }
+
+  function drawOverlayFrame(timeSec = video.currentTime || 0) {
+    if (!overlayCanvas || !overlayCtx) return;
+    if (!layeredMode || !overlayLayers) {
+      overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+      overlayCanvas.hidden = true;
+      return;
+    }
+    const ow = overlayCanvas.width;
+    const oh = overlayCanvas.height;
+    if (!ow || !oh) {
+      positionOverlay();
+      if (!overlayCanvas.width || !overlayCanvas.height) return;
+    }
+    const w = overlayCanvas.width;
+    const h = overlayCanvas.height;
+    overlayCtx.clearRect(0, 0, w, h);
+    const sx = (overlayLayers.drawW || w) / (overlayLayers.stageW || w);
+    const sy = (overlayLayers.drawH || h) / (overlayLayers.stageH || h);
+    const ox = overlayLayers.offsetX || 0;
+    const oy = overlayLayers.offsetY || 0;
+    const t = Number.isFinite(timeSec) && timeSec >= 0 ? timeSec : 0;
+    if (draftOtherText) {
+      const textSprite = findActiveSprite(overlayLayers.otherText, t);
+      if (textSprite) {
+        const img = ensureSprite(textSprite);
+        if (img) overlayCtx.drawImage(img, ox + textSprite.x * sx, oy + textSprite.y * sy, textSprite.w * sx, textSprite.h * sy);
+      }
+    }
+    if (draftCaptions) {
+      const capSprite = findActiveSprite(overlayLayers.caption, t);
+      if (capSprite) {
+        const img = ensureSprite(capSprite);
+        if (img) overlayCtx.drawImage(img, ox + capSprite.x * sx, oy + capSprite.y * sy, capSprite.w * sx, capSprite.h * sy);
+      }
+    }
+  }
+
+  function stopOverlayLoop() {
+    if (overlayRaf) {
+      cancelAnimationFrame(overlayRaf);
+      overlayRaf = 0;
+    }
+    if (overlayVfcId && typeof video.cancelVideoFrameCallback === 'function') {
+      try { video.cancelVideoFrameCallback(overlayVfcId); } catch {}
+      overlayVfcId = 0;
+    }
+  }
+
+  function startOverlayLoop() {
+    stopOverlayLoop();
+    if (!layeredMode || !overlayLayers) return;
+    if (typeof video.requestVideoFrameCallback === 'function') {
+      const onFrame = (_now, metadata) => {
+        overlayVfcId = 0;
+        drawOverlayFrame(metadata?.mediaTime ?? video.currentTime ?? 0);
+        if (!video.paused && !video.ended && layeredMode) {
+          overlayVfcId = video.requestVideoFrameCallback(onFrame);
+        }
+      };
+      overlayVfcId = video.requestVideoFrameCallback(onFrame);
+      return;
+    }
+    const tick = () => {
+      overlayRaf = 0;
+      drawOverlayFrame(video.currentTime || 0);
+      if (!video.paused && !video.ended && layeredMode) {
+        overlayRaf = requestAnimationFrame(tick);
+      }
+    };
+    overlayRaf = requestAnimationFrame(tick);
+  }
+
+  const resizeObserver = typeof ResizeObserver === 'function'
+    ? new ResizeObserver(() => {
+        if (!layeredMode) return;
+        positionOverlay();
+        drawOverlayFrame(video.currentTime || 0);
+      })
+    : null;
+  if (resizeObserver && stageEl) resizeObserver.observe(stageEl);
+  window.addEventListener('resize', () => {
+    if (!layeredMode) return;
+    positionOverlay();
+    drawOverlayFrame(video.currentTime || 0);
+  });
+  document.addEventListener('fullscreenchange', () => {
+    if (!layeredMode) return;
+    positionOverlay();
+    drawOverlayFrame(video.currentTime || 0);
+  });
+
   async function togglePlay() {
     if (!currentSrc) return;
     if (video.paused || video.ended) {
@@ -198,11 +390,13 @@ export function createRenderPreview(rootEl) {
   if (backBtn) backBtn.onclick = () => {
     video.currentTime = Math.max(0, (video.currentTime || 0) - 5);
     updateSeekUI();
+    drawOverlayFrame(video.currentTime || 0);
   };
   if (fwdBtn) fwdBtn.onclick = () => {
     const dur = Number.isFinite(video.duration) ? video.duration : Infinity;
     video.currentTime = Math.min(dur, (video.currentTime || 0) + 5);
     updateSeekUI();
+    drawOverlayFrame(video.currentTime || 0);
   };
 
   if (seek) {
@@ -214,6 +408,7 @@ export function createRenderPreview(rootEl) {
         const t = Math.min(dur, Math.max(0, ratio * dur));
         video.currentTime = t;
         if (timeEl) timeEl.textContent = formatTime(t) + ' / ' + formatTime(dur);
+        drawOverlayFrame(t);
       }
     };
     seek.addEventListener('pointerdown', () => { scrubbing = true; });
@@ -268,8 +463,9 @@ export function createRenderPreview(rootEl) {
   }
   function updateTextControls() {
     if (!textBarEl) return;
-    textBarEl.hidden = !canRerender;
-    if (!canRerender) return;
+    const showBar = layeredMode || canRerender;
+    textBarEl.hidden = !showBar;
+    if (!showBar) return;
     if (capBtn) {
       capBtn.setAttribute('aria-pressed', String(draftCaptions));
       const label = capBtn.querySelector('.rp-pill-label');
@@ -284,14 +480,22 @@ export function createRenderPreview(rootEl) {
     }
     const dirty = draftCaptions !== renderedCaptions || draftOtherText !== renderedOtherText;
     if (rerenderBtn) {
-      rerenderBtn.disabled = !dirty;
+      rerenderBtn.disabled = baking || !dirty;
       rerenderBtn.dataset.dirty = dirty ? 'true' : 'false';
-      rerenderBtn.textContent = dirty ? 'Apply & Re-render MP4' : 'Matches MP4';
+      if (baking) rerenderBtn.textContent = 'Saving…';
+      else if (layeredMode) rerenderBtn.textContent = dirty ? 'Save Final MP4' : 'Saved in MP4';
+      else rerenderBtn.textContent = dirty ? 'Apply & Re-render MP4' : 'Matches MP4';
     }
     if (textNoteEl) {
-      textNoteEl.textContent = dirty
-        ? 'Changes pending — re-render updates the final MP4 download.'
-        : 'Current MP4 matches these settings.';
+      if (layeredMode) {
+        textNoteEl.textContent = dirty
+          ? 'Instant preview active — click Save Final MP4 (no re-render).'
+          : 'Live preview — toggle Captions/Text anytime with no re-render.';
+      } else {
+        textNoteEl.textContent = dirty
+          ? 'Changes pending — re-render updates the final MP4 download.'
+          : 'Current MP4 matches these settings.';
+      }
       textNoteEl.dataset.dirty = dirty ? 'true' : 'false';
     }
   }
@@ -300,18 +504,32 @@ export function createRenderPreview(rootEl) {
     capBtn.onclick = () => {
       draftCaptions = !draftCaptions;
       updateTextControls();
+      if (layeredMode) drawOverlayFrame(video.currentTime || 0);
     };
   }
   if (textBtn) {
     textBtn.onclick = () => {
       draftOtherText = !draftOtherText;
       updateTextControls();
+      if (layeredMode) drawOverlayFrame(video.currentTime || 0);
     };
   }
   if (rerenderBtn) {
     rerenderBtn.onclick = () => {
-      if (!onApplyTextSettings) return;
+      if (baking) return;
       if (draftCaptions === renderedCaptions && draftOtherText === renderedOtherText) return;
+      if (layeredMode && onApplyLayeredOutput) {
+        baking = true;
+        updateTextControls();
+        void onApplyLayeredOutput({ captionsEnabled: draftCaptions, otherTextEnabled: draftOtherText })
+          .catch(() => {})
+          .finally(() => {
+            baking = false;
+            updateTextControls();
+          });
+        return;
+      }
+      if (!onApplyTextSettings) return;
       video.pause();
       rerenderBtn.disabled = true;
       rerenderBtn.textContent = 'Starting…';
@@ -325,7 +543,13 @@ export function createRenderPreview(rootEl) {
       bodyEl.hidden = nextHidden;
       toggleBtn.textContent = nextHidden ? 'Show player' : 'Hide';
       toggleBtn.setAttribute('aria-expanded', String(!nextHidden));
-      if (nextHidden) video.pause();
+      if (nextHidden) {
+        video.pause();
+        stopOverlayLoop();
+      } else if (layeredMode) {
+        positionOverlay();
+        drawOverlayFrame(video.currentTime || 0);
+      }
     };
   }
 
@@ -335,15 +559,38 @@ export function createRenderPreview(rootEl) {
     updateMeta();
     updateSeekUI();
     inspectAudioTrack();
+    if (layeredMode) {
+      positionOverlay();
+      drawOverlayFrame(video.currentTime || 0);
+    }
   });
   video.addEventListener('durationchange', () => { updateMeta(); updateSeekUI(); });
-  video.addEventListener('timeupdate', () => { updateSeekUI(); inspectAudioTrack(); });
+  video.addEventListener('timeupdate', () => {
+    updateSeekUI();
+    inspectAudioTrack();
+    if (layeredMode) drawOverlayFrame(video.currentTime || 0);
+  });
+  video.addEventListener('seeked', () => {
+    if (layeredMode) drawOverlayFrame(video.currentTime || 0);
+  });
   video.addEventListener('play', () => {
     updatePlayButton();
     if (!meterRaf) meterRaf = requestAnimationFrame(tickMeter);
+    if (layeredMode) startOverlayLoop();
   });
-  video.addEventListener('pause', () => { updatePlayButton(); stopMeterLoop(); });
-  video.addEventListener('ended', () => { updatePlayButton(); stopMeterLoop(); updateSeekUI(); });
+  video.addEventListener('pause', () => {
+    updatePlayButton();
+    stopMeterLoop();
+    stopOverlayLoop();
+    if (layeredMode) drawOverlayFrame(video.currentTime || 0);
+  });
+  video.addEventListener('ended', () => {
+    updatePlayButton();
+    stopMeterLoop();
+    stopOverlayLoop();
+    updateSeekUI();
+    if (layeredMode) drawOverlayFrame(video.currentTime || 0);
+  });
   video.addEventListener('volumechange', updateMuteButton);
   video.addEventListener('error', () => {
     if (!currentSrc || !errorEl) return;
@@ -369,19 +616,29 @@ export function createRenderPreview(rootEl) {
       hasAudioHint: audioHint = null,
       captionsEnabled = true,
       otherTextEnabled = true,
+      bakedCaptions,
+      bakedOtherText,
+      overlayLayers: layers = null,
       canRerender: allowRerender = false,
+      onApplyLayeredOutput: layeredCb = null,
       onApplyTextSettings: applyCb = null
     } = {}) {
       if (!src) return;
+      stopOverlayLoop();
+      clearSpriteCache();
       currentSrc = src;
       hasAudioHint = audioHint;
       audioConfirmed = false;
-      renderedCaptions = Boolean(captionsEnabled);
-      renderedOtherText = Boolean(otherTextEnabled);
-      draftCaptions = renderedCaptions;
-      draftOtherText = renderedOtherText;
+      overlayLayers = layers && (layers.caption?.length || layers.otherText?.length) ? layers : null;
+      layeredMode = Boolean(overlayLayers && layeredCb);
+      onApplyLayeredOutput = layeredCb;
+      renderedCaptions = bakedCaptions !== undefined ? Boolean(bakedCaptions) : Boolean(captionsEnabled);
+      renderedOtherText = bakedOtherText !== undefined ? Boolean(bakedOtherText) : Boolean(otherTextEnabled);
+      draftCaptions = Boolean(captionsEnabled);
+      draftOtherText = Boolean(otherTextEnabled);
       canRerender = Boolean(allowRerender && applyCb);
       onApplyTextSettings = applyCb;
+      baking = false;
       if (titleEl) titleEl.textContent = name;
       if (metaEl) metaEl.textContent = 'Loading…';
       if (errorEl) errorEl.hidden = true;
@@ -403,15 +660,43 @@ export function createRenderPreview(rootEl) {
       updateMuteButton();
       updateTextControls();
       rootEl.hidden = false;
+      if (layeredMode) {
+        predecodeSprites(overlayLayers);
+        positionOverlay();
+        drawOverlayFrame(0);
+      } else if (overlayCanvas) {
+        overlayCanvas.hidden = true;
+      }
+    },
+    setBakedState({ captionsEnabled, otherTextEnabled } = {}) {
+      if (captionsEnabled !== undefined) renderedCaptions = Boolean(captionsEnabled);
+      if (otherTextEnabled !== undefined) renderedOtherText = Boolean(otherTextEnabled);
+      updateTextControls();
+    },
+    hasPendingLayerChanges() {
+      return layeredMode && (draftCaptions !== renderedCaptions || draftOtherText !== renderedOtherText);
+    },
+    getDraftTextSettings() {
+      return { captionsEnabled: draftCaptions, otherTextEnabled: draftOtherText };
     },
     hide() {
       stopMeterLoop();
+      stopOverlayLoop();
+      clearSpriteCache();
       video.pause();
       currentSrc = '';
       hasAudioHint = null;
       audioConfirmed = false;
       canRerender = false;
+      layeredMode = false;
+      overlayLayers = null;
+      onApplyLayeredOutput = null;
       onApplyTextSettings = null;
+      baking = false;
+      if (overlayCanvas && overlayCtx) {
+        overlayCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+        overlayCanvas.hidden = true;
+      }
       video.removeAttribute('src');
       video.load();
       if (errorEl) errorEl.hidden = true;
